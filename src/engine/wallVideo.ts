@@ -84,7 +84,12 @@ export function startWallVideo(initial: WallVideoSettings): { stop(): void; reco
     const code = sceneCodes(useProject.getState().project).get(rt.scene.id) ?? String(rt.scene.number);
     return `${code} ${rt.scene.name}`.trim();
   };
-  const url = () => `ws://${useProject.getState().project.io?.stagelight?.host?.trim() || "127.0.0.1"}:${settings.port}/wall/in`;
+  // StageLight's optional code (Settings → Other computers there) rides on the URL; the OSC ping also lets this computer in.
+  const url = () => {
+    const sl = useProject.getState().project.io?.stagelight,
+      code = sl?.code?.trim();
+    return `ws://${sl?.host?.trim() || "127.0.0.1"}:${settings.port}/wall/in${code ? `?code=${encodeURIComponent(code)}` : ""}`;
+  };
   const size = () => {
     const out = useShow.getState().output;
     const W = Math.max(16, out.canvasWidth);

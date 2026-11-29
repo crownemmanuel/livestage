@@ -157,6 +157,7 @@ function stageLightStatus() {
     host: link?.host,
     port: link?.port,
     mirror: !!link?.mirror,
+    hasCode: !!link?.code,
     reach: stageLightReach(),
     note: link?.enabled && !P().project.io?.osc.enabled ? 'OSC listen is off, so StageLight\'s replies are not seen (reach stays "sent"). Switch it on with patch project/io/osc/enabled = true.' : undefined,
     pingError: s.pingError ?? undefined,
@@ -1153,6 +1154,7 @@ export const handlers: Record<AgentCommand, Handler> = {
   async stagelight_link(a) {
     if (a.port !== undefined && !(Number.isInteger(a.port) && a.port > 0 && a.port < 65536)) throw new Error("port must be 1-65535");
     if (a.host !== undefined && !String(a.host).trim()) throw new Error("host must not be empty");
+    if (a.code !== undefined && !/^(\d{4,12})?$/.test(String(a.code).trim())) throw new Error('code is 4-12 digits, or "" for none');
     P().update((p) => {
       // A fresh show has no I/O settings until something sets one.
       p.io ??= factories.defaultIo();
@@ -1164,6 +1166,7 @@ export const handlers: Record<AgentCommand, Handler> = {
       if (a.host !== undefined) l.host = String(a.host).trim();
       if (a.port !== undefined) l.port = a.port;
       if (typeof a.mirror === "boolean") l.mirror = a.mirror;
+      if (a.code !== undefined) l.code = String(a.code).trim() || undefined;
     });
     if (!P().project.io?.stagelight.enabled) return stageLightStatus();
     // Ping now and give StageLight a moment to say hello (it answers in milliseconds).

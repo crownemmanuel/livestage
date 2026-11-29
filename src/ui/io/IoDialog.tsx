@@ -260,6 +260,22 @@ function StageLightSection() {
           <RefreshCw /> Ping
         </Button>
       </div>
+      <Labeled label="Code (optional)" hint="Only if StageLight has one (Settings → Other computers there). Leave empty when it has none.">
+        <input
+          className={cn(INPUT, "w-40")}
+          defaultValue={link.code ?? ""}
+          key={link.code ?? ""}
+          inputMode="numeric"
+          autoComplete="off"
+          spellCheck={false}
+          maxLength={12}
+          placeholder="No code"
+          onBlur={(e) => {
+            const c = e.target.value.replace(/\D/g, "");
+            if (c !== (link.code ?? "")) set((x) => (x.stagelight.code = c || undefined));
+          }}
+        />
+      </Labeled>
       {sl.pingError && <p className="text-[12px] text-destructive">{sl.pingError}</p>}
       {link.enabled && (alive || sl.live || sl.error) && (
         <div className="space-y-1 rounded-lg border border-border/70 bg-card/40 px-4 py-3 text-[12px] text-muted-foreground">

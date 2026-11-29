@@ -299,12 +299,13 @@ export const AGENT_COMMANDS = {
   },
   stagelight_link: {
     description:
-      "Set up the link to StageLight, the lighting desk (OSC; Settings → StageLight). Only the fields given change. enabled is this computer's own switch (never taken from another machine's show file). StageLight's show port is 1461; dev desks use others (1471). mirror = also send every live TAKE as trigger \"scene.<code>\" and every GO as \"cue.<code>.<n>\". Switching it on also switches on OSC listening (project/io/osc/enabled), which StageLight's replies need. Pings StageLight and returns stagelight_status.",
+      "Set up the link to StageLight, the lighting desk (OSC; Settings → StageLight). Only the fields given change. enabled is this computer's own switch (never taken from another machine's show file). StageLight's show port is 1461; dev desks use others (1471). mirror = also send every live TAKE as trigger \"scene.<code>\" and every GO as \"cue.<code>.<n>\". code = StageLight's optional code from another computer (Settings → Other computers in StageLight); without it StageLight answers /stagelight/error \"…needs its code…\". Switching it on also switches on OSC listening (project/io/osc/enabled), which StageLight's replies need. Pings StageLight and returns stagelight_status.",
     params: args({
       enabled: bool("Send to StageLight from this computer."),
       host: str("StageLight's IP address (127.0.0.1 on this computer)."),
       port: int("StageLight's OSC listen port."),
       mirror: bool("Mirror live TAKE / GO as named triggers."),
+      code: str("StageLight's optional code (4–12 digits; Settings → Other computers in StageLight). Sent with every ping so StageLight lets this computer in. \"\" = no code."),
     }),
   },
   wall_video: {
