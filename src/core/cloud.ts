@@ -220,7 +220,7 @@ async function withRetry<T>(what: string, fn: () => Promise<T>, retryable: (v: T
 // ---------------------------------------------------------------- versions
 
 /** How many versions of a show the cloud keeps. A push removes older ones and the media only they used. */
-export const KEEP_VERSIONS = 5;
+export const KEEP_VERSIONS = 10;
 
 /** One version kept in the cloud, for the list the operator restores from. */
 export interface CloudVersion {

@@ -58,13 +58,13 @@ More → Cloud sync lists the **versions in the cloud** (number, when and where 
 - The cloud and the other computers do not change yet. **Push this version** then sends the restored show as the next version (restoring v5 while the cloud is at v9 gives v10 with v5's content), and the other computers take it as a plain update on their next Sync. Nothing is rewritten: v9 is still in the list if you change your mind.
 - Restoring the *current* version is the way to throw away this computer's own changes.
 
-**The cloud keeps the newest 5 versions of a show.** After each push, older versions are removed, together with the media that no remaining version (of any show in the bucket) uses. Media a kept version still uses is never removed, so every version in the list restores completely. The first push after updating to this version of the app removes everything older than the newest five.
+**The cloud keeps the newest 10 versions of a show.** After each push, older versions are removed, together with the media that no remaining version (of any show in the bucket) uses. Media a kept version still uses is never removed, so every version in the list restores completely. The first push after updating to this version of the app removes everything older than the newest ten.
 
 ### What is in the bucket
 
 ```
 shows/<showId>/latest.json         the current version (written last, so a half-finished push is never current)
-shows/<showId>/v<n>/show.json      the show, as in a package (the newest 5 versions are kept)
+shows/<showId>/v<n>/show.json      the show, as in a package (the newest 10 versions are kept)
 shows/<showId>/v<n>/manifest.json  the package manifest
 media/<sha256>                     each media file once, by content (removed when no kept version uses it)
 ```

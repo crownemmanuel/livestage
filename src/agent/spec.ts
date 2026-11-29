@@ -8,7 +8,7 @@
 // directly with type stripping. When a feature is added to the app, add or extend a command here
 // and its handler, then bump AGENT_SPEC_VERSION (see AGENTS.md).
 
-export const AGENT_SPEC_VERSION = 37;
+export const AGENT_SPEC_VERSION = 38;
 
 /** Default local port of the bridge between the MCP server and the operator window. */
 export const AGENT_PORT = 1431;
@@ -603,7 +603,7 @@ export const AGENT_COMMANDS = {
   cloud_push: {
     live: true,
     description:
-      "Send this show to the cloud as the next version (uploads only media the cloud does not have, by SHA-256; an asset whose workspace file exists here is sent from that file). Refuses if the cloud has a version this computer has not taken in (pull first, or force), and while a scene is live unless allowLive. The cloud keeps the newest 5 versions: after the push, older ones and the media only they used are deleted for good (removedVersions, removedMedia in the result). Desktop app only.",
+      "Send this show to the cloud as the next version (uploads only media the cloud does not have, by SHA-256; an asset whose workspace file exists here is sent from that file). Refuses if the cloud has a version this computer has not taken in (pull first, or force), and while a scene is live unless allowLive. The cloud keeps the newest 10 versions: after the push, older ones and the media only they used are deleted for good (removedVersions, removedMedia in the result). Desktop app only.",
     params: args({
       force: bool("Push even though the cloud has a newer version this computer has not taken in (the other computer will merge it)."),
       allowLive: bool("Push even though a scene is live (the operator confirmed)."),
@@ -626,7 +626,7 @@ export const AGENT_COMMANDS = {
   cloud_versions: {
     readOnly: true,
     description:
-      "The versions of a show the cloud still has, newest first (the newest 5 are kept): number, when and where each was made, scene count, media size, and which is current. Restore one with cloud_pull {version}. Desktop app only, signed in.",
+      "The versions of a show the cloud still has, newest first (the newest 10 are kept): number, when and where each was made, scene count, media size, and which is current. Restore one with cloud_pull {version}. Desktop app only, signed in.",
     params: args({ showId: str("Which show in the cloud (default: this show).") }),
   },
   update_check: {
