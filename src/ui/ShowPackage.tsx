@@ -102,7 +102,9 @@ export function PackageProgress() {
 function Review({ pkg, preview }: { pkg: IncomingPackage; preview: ImportPreview }) {
   const set = useDialog((s) => s.set);
   const here = useProject((s) => s.project.lineage);
-  const [mode, setMode] = useState<"merge" | "replace">(preview.unrelated ? "replace" : "merge");
+  // An older cloud version chosen to go back to: it replaces the show, there is nothing to merge.
+  const restore = !!pkg.restore;
+  const [mode, setMode] = useState<"merge" | "replace">(preview.unrelated || restore ? "replace" : "merge");
   const [choices, setChoices] = useState<Record<string, MergeChoice>>({});
   const [allowLive, setAllowLive] = useState(false);
   const live = isLive();
@@ -130,7 +132,7 @@ function Review({ pkg, preview }: { pkg: IncomingPackage; preview: ImportPreview
     <>
       <DialogHeader>
         <DialogTitle>
-          Take in “{m.showName}” v{m.version}
+          {restore ? "Restore" : "Take in"} “{m.showName}” v{m.version}
         </DialogTitle>
         <DialogDescription>
           {pkg.via === "cloud" ? "From the cloud. " : ""}Made on a {m.from}, {new Date(m.createdAt).toLocaleString()}. {m.files.length} media files, {mb} MB.{" "}
@@ -140,7 +142,7 @@ function Review({ pkg, preview }: { pkg: IncomingPackage; preview: ImportPreview
         </DialogDescription>
       </DialogHeader>
 
-      {preview.older && (
+      {preview.older && !restore && (
         <p className="flex gap-2 rounded-md border border-armed/40 bg-armed/10 p-2 text-[12px]">
           <AlertTriangle className="mt-0.5 size-4 shrink-0 text-armed" /> This computer already has this version (it was sent from here or taken in before).
         </p>
@@ -152,14 +154,16 @@ function Review({ pkg, preview }: { pkg: IncomingPackage; preview: ImportPreview
         </p>
       )}
 
-      <div className="flex gap-1">
-        <Button size="sm" variant={mode === "merge" ? "secondary" : "outline"} onClick={() => setMode("merge")}>
-          Merge (keep what changed here)
-        </Button>
-        <Button size="sm" variant={mode === "replace" ? "secondary" : "outline"} onClick={() => setMode("replace")}>
-          Replace the whole show
-        </Button>
-      </div>
+      {!restore && (
+        <div className="flex gap-1">
+          <Button size="sm" variant={mode === "merge" ? "secondary" : "outline"} onClick={() => setMode("merge")}>
+            Merge (keep what changed here)
+          </Button>
+          <Button size="sm" variant={mode === "replace" ? "secondary" : "outline"} onClick={() => setMode("replace")}>
+            Replace the whole show
+          </Button>
+        </div>
+      )}
 
       {levels && (
         <div className="rounded-md border border-armed/40 p-2 text-[12px]">
@@ -180,7 +184,12 @@ function Review({ pkg, preview }: { pkg: IncomingPackage; preview: ImportPreview
         </div>
       )}
 
-      {mode === "replace" ? (
+      {restore ? (
+        <p className="text-[12px] text-muted-foreground">
+          This computer's show goes back to v{m.version}: every scene, cue and setting, losing anything changed since that is not in it ({incoming.length + local.length + conflicts.length} part(s) of the show
+          differ). This computer's output display and MIDI ports stay as they are. The cloud and the other computers do not change until you push: the restored show then goes up as the next version.
+        </p>
+      ) : mode === "replace" ? (
         <p className="text-[12px] text-muted-foreground">
           Every scene, cue and setting is replaced by the incoming version{preview.unrelated ? "" : `, including ${local.length + conflicts.length} change(s) made on this computer`}. This computer's
           output display and MIDI ports stay as they are.
@@ -238,7 +247,7 @@ function Review({ pkg, preview }: { pkg: IncomingPackage; preview: ImportPreview
           Cancel
         </Button>
         <Button variant={mode === "replace" ? "destructive" : "default"} disabled={live && !allowLive} onClick={() => void go()}>
-          {mode === "replace" ? "Replace show" : conflicts.length ? `Merge with ${conflicts.length} choice(s)` : "Merge"}
+          {restore ? `Restore v${m.version}` : mode === "replace" ? "Replace show" : conflicts.length ? `Merge with ${conflicts.length} choice(s)` : "Merge"}
         </Button>
       </DialogFooter>
     </>
@@ -288,10 +297,11 @@ export function ShowPackageDialog() {
           <>
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
-                <CheckCircle2 className="size-4 text-preview" /> Took in v{state.result.version}
+                <CheckCircle2 className="size-4 text-preview" /> {state.result.restored ? "Restored" : "Took in"} v{state.result.version}
               </DialogTitle>
               <DialogDescription>
                 {state.result.scenes} scenes. {state.result.copied} media files {state.result.via === "cloud" ? "downloaded" : "copied"}, {state.result.alreadyHere} already here.
+                {state.result.restored ? " Push (More → Cloud sync) to make it the current version for the other computers." : ""}
               </DialogDescription>
             </DialogHeader>
             {(state.result.failed.length > 0 || state.result.missing.length > 0 || state.result.keptOwnDiffering.length > 0) && (

@@ -159,6 +159,10 @@ export interface IncomingPackage {
   /** The packaged show, migrated to this app's format. */
   show: Project;
   via?: "package" | "cloud";
+  /** An older version chosen to go back to: it replaces the whole show (never a merge). */
+  restore?: boolean;
+  /** With `restore`: ids of the newer versions this one is put in place of, added to this machine's history. */
+  supersedes?: string[];
   /** How the media gets here (default: copied from the package folder). */
   copyFiles?: (files: { key: string; sha256: string }[]) => Promise<{ copied: string[]; skipped: string[]; failed: [string, string][] }>;
 }
@@ -233,7 +237,9 @@ export function mergeIncoming(local: Project, incoming: Project, plan: MergePlan
 export async function importPackage(local: Project, pkg: IncomingPackage, opts: ImportOptions): Promise<ImportResult> {
   const { invoke } = await import("@tauri-apps/api/core");
   const plan = planMerge(local, pkg.show, pkg.manifest.ancestry);
-  const merged = mergeIncoming(local, pkg.show, plan, opts, { version: pkg.manifest.version, via: pkg.via ?? "package", from: pkg.manifest.from, versionId: pkg.manifest.versionId, ancestry: pkg.manifest.ancestry });
+  if (pkg.restore && opts.mode !== "replace") throw new Error("Restoring a version replaces the whole show (mode: replace)");
+  const ancestry = pkg.restore && pkg.supersedes?.length ? [...new Set([...(pkg.manifest.ancestry ?? []), ...pkg.supersedes])] : pkg.manifest.ancestry;
+  const merged = mergeIncoming(local, pkg.show, plan, opts, { version: pkg.manifest.version, via: pkg.via ?? "package", from: pkg.manifest.from, versionId: pkg.manifest.versionId, ancestry });
   const inPackage = new Map(pkg.manifest.files.map((f) => [f.key, f]));
   // The build computer's own media (public/ in a development build) is never replaced by a copy.
   const own = await bundledOnDisk(merged.assets.flatMap((a) => [a.url, a.macUrl]));

@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, CheckCircle2, CloudDownload, CloudUpload, Loader2, RefreshCw } from "lucide-react";
+import { AlertTriangle, CheckCircle2, CloudDownload, CloudUpload, History, Loader2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { CloudAheadError, listCloudShows, loadCloudSettings, parseFirebaseConfig, saveCloudSettings, signIn, type CloudLatest, type CloudSettings } from "@/core/cloud";
+import { CloudAheadError, KEEP_VERSIONS, listCloudShows, listCloudVersions, loadCloudSettings, parseFirebaseConfig, saveCloudSettings, signIn, type CloudLatest, type CloudSettings, type CloudVersion } from "@/core/cloud";
 import { isTauri } from "@/core/platform";
 import { cloudOpen, cloudPush, isLive } from "@/engine/showTransfer";
 import { useProject } from "@/store/project";
@@ -22,15 +22,20 @@ export function CloudSyncDialog({ open, onOpenChange }: { open: boolean; onOpenC
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<Note>(null);
   const [cloud, setCloud] = useState<CloudLatest[] | null>(null);
+  const [versions, setVersions] = useState<CloudVersion[] | null>(null);
   const [ahead, setAhead] = useState(false);
   const [allowLive, setAllowLive] = useState(false);
   const lineage = useProject((s) => s.project.lineage);
   const live = isLive();
 
   const refresh = async (s: CloudSettings | null = settings) => {
-    if (!s?.refreshToken) return setCloud(null);
+    if (!s?.refreshToken) return (setCloud(null), setVersions(null));
     try {
-      setCloud(await listCloudShows(s));
+      const shows = await listCloudShows(s);
+      setCloud(shows);
+      const showId = useProject.getState().project.lineage?.showId;
+      const show = shows.find((c) => c.showId === showId) ?? (shows.length === 1 ? shows[0] : undefined);
+      setVersions(show ? await listCloudVersions(s, show.showId) : []);
     } catch (e) {
       setNote({ tone: "error", text: String(e) });
     }
@@ -168,6 +173,46 @@ export function CloudSyncDialog({ open, onOpenChange }: { open: boolean; onOpenC
               </div>
             </div>
 
+            {versions && versions.length > 0 && (
+              <div className="rounded-md border p-2">
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <History className="size-3.5" /> Versions in the cloud
+                </div>
+                <div className="mt-1 divide-y divide-border/60">
+                  {versions.map((v) => (
+                    <div key={v.version} className="flex items-center justify-between gap-2 py-1">
+                      <span className="min-w-0 truncate">
+                        <b className="tabular">v{v.version}</b>
+                        {v.current && <span className="ml-1.5 rounded bg-preview/15 px-1 text-[10px] font-semibold uppercase text-preview">current</span>}
+                        <span className="ml-1.5 text-muted-foreground">
+                          {new Date(v.createdAt).toLocaleString()} · {v.from} · {v.scenes} scenes · {v.megabytes} MB
+                        </span>
+                      </span>
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={!!busy || (live && !allowLive)}
+                        title={`Put this computer's show back to v${v.version} (you review it first)`}
+                        onClick={() =>
+                          void run("pull", async () => {
+                            const { pkg } = await cloudOpen(mine?.showId, v.version);
+                            onOpenChange(false);
+                            showIncoming(pkg);
+                          })
+                        }
+                      >
+                        Restore…
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+                <p className="mt-1 text-[11px] text-muted-foreground">
+                  The cloud keeps the newest {KEEP_VERSIONS} versions; a push removes older ones and the media only they used. Restoring changes this computer only: push afterwards to make it the
+                  current version for the others.
+                </p>
+              </div>
+            )}
+
             {busy && (busy === "push" || busy === "pull") && <PackageProgress />}
             {live && (
               <label className="flex items-start gap-2 rounded-md border border-live/50 bg-live/10 p-2">
@@ -187,6 +232,7 @@ export function CloudSyncDialog({ open, onOpenChange }: { open: boolean; onOpenC
                 await saveCloudSettings(s);
                 setSettings(s);
                 setCloud(null);
+                setVersions(null);
               })}>
                 Sign out
               </Button>
@@ -198,7 +244,7 @@ export function CloudSyncDialog({ open, onOpenChange }: { open: boolean; onOpenC
                     void run("push", async () => {
                       const r = await cloudPush({ allowLive, force: ahead });
                       setAhead(false);
-                      setNote({ tone: "ok", text: `Pushed v${r.version}: ${r.uploaded} media file(s) uploaded (${r.megabytesUploaded} MB), ${r.alreadyInCloud} already in the cloud.${r.missing.length ? ` Not found here: ${r.missing.join(", ")}` : ""}` });
+                      setNote({ tone: "ok", text: `Pushed v${r.version}: ${r.uploaded} media file(s) uploaded (${r.megabytesUploaded} MB), ${r.alreadyInCloud} already in the cloud.${r.missing.length ? ` Not found here: ${r.missing.join(", ")}.` : ""}${r.removedVersions.length ? ` Removed old version(s) ${r.removedVersions.map((n) => `v${n}`).join(", ")} and ${r.removedMedia} media file(s) only they used.` : ""}${r.tidyError ? ` Old versions were not tidied: ${r.tidyError}` : ""}` });
                       await refresh();
                     })
                   }

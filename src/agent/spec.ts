@@ -8,7 +8,7 @@
 // directly with type stripping. When a feature is added to the app, add or extend a command here
 // and its handler, then bump AGENT_SPEC_VERSION (see AGENTS.md).
 
-export const AGENT_SPEC_VERSION = 36;
+export const AGENT_SPEC_VERSION = 37;
 
 /** Default local port of the bridge between the MCP server and the operator window. */
 export const AGENT_PORT = 1431;
@@ -603,7 +603,7 @@ export const AGENT_COMMANDS = {
   cloud_push: {
     live: true,
     description:
-      "Send this show to the cloud as the next version (uploads only media the cloud does not have, by SHA-256; an asset whose workspace file exists here is sent from that file). Refuses if the cloud has a version this computer has not taken in (pull first, or force), and while a scene is live unless allowLive. Desktop app only.",
+      "Send this show to the cloud as the next version (uploads only media the cloud does not have, by SHA-256; an asset whose workspace file exists here is sent from that file). Refuses if the cloud has a version this computer has not taken in (pull first, or force), and while a scene is live unless allowLive. The cloud keeps the newest 5 versions: after the push, older ones and the media only they used are deleted for good (removedVersions, removedMedia in the result). Desktop app only.",
     params: args({
       force: bool("Push even though the cloud has a newer version this computer has not taken in (the other computer will merge it)."),
       allowLive: bool("Push even though a scene is live (the operator confirmed)."),
@@ -612,15 +612,22 @@ export const AGENT_COMMANDS = {
   cloud_pull: {
     destructive: true,
     description:
-      "Take in the cloud's latest version: same plan, conflict choices and rules as package_import (dryRun for the plan; choices or resolve for conflicts; nothing changes while a conflict has no choice; allowLive when a scene is live). Downloads only media that is missing or different here. Desktop app only.",
+      "Take in the cloud's latest version, or with `version` go back to an older one the cloud still has (cloud_versions lists them): same plan, conflict choices and rules as package_import (dryRun for the plan; choices or resolve for conflicts; nothing changes while a conflict has no choice; allowLive when a scene is live). Downloads only media that is missing or different here. A restore (`version`) always replaces the whole show on this computer, dropping changes made since; the cloud and other computers change only when it is pushed afterwards (it goes up as the next version, no force needed). Desktop app only.",
     params: args({
       showId: str("Which show in the cloud (default: this show, or the only one there)."),
+      version: num("Restore this version number instead of taking in the latest (replaces the whole show; dryRun shows what differs)."),
       mode: oneOf(["merge", "replace"], "As for package_import."),
       choices: obj('Conflict key → "incoming" | "local" | "media" | "both".'),
       resolve: oneOf(["local", "incoming"], "Choice for conflicts not listed in choices."),
       dryRun: bool("Only return the plan."),
       allowLive: bool("Take it in even though a scene is live on the wall (the operator confirmed)."),
     }),
+  },
+  cloud_versions: {
+    readOnly: true,
+    description:
+      "The versions of a show the cloud still has, newest first (the newest 5 are kept): number, when and where each was made, scene count, media size, and which is current. Restore one with cloud_pull {version}. Desktop app only, signed in.",
+    params: args({ showId: str("Which show in the cloud (default: this show).") }),
   },
   update_check: {
     readOnly: true,

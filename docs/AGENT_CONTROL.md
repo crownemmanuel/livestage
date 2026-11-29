@@ -97,8 +97,9 @@ Scene, component, cue, group, timer and asset arguments accept ids or names; sce
 | `package_export` | Write a show package (show file, versioned manifest, every media file) for another computer; desktop app ([SHOW_PACKAGE.md](SHOW_PACKAGE.md)) |
 | `package_import` | Take in a show package: `dryRun` for the plan, per-conflict `choices` (`incoming`, `local`, `media`, `both`) or `resolve`; the `mix` conflict (sound levels set here that differ from the package's) needs a choice in replace mode too; refuses while live unless `allowLive` |
 | `cloud_status` | Cloud sync (Firebase): set up, account, local and cloud versions |
-| `cloud_push` [LIVE] | Push this show as the next cloud version (refused when the cloud is ahead, unless `force`) |
-| `cloud_pull` | Take in the cloud's latest version, like `package_import` |
+| `cloud_push` [LIVE] | Push this show as the next cloud version (refused when the cloud is ahead, unless `force`); the cloud keeps the newest 5 versions |
+| `cloud_pull` | Take in the cloud's latest version, like `package_import`; with `version`, restore an older one (replaces the show) |
+| `cloud_versions` | The versions the cloud still has, to restore from |
 | `update_check` | This app's version and whether a newer release is published on GitHub, with its notes ([RELEASES.md](RELEASES.md)) |
 | `update_install` [LIVE] | Only when the operator asks: download the update, install it and restart the app (the output window closes); refused while a scene is live and in development builds |
 | `call_action` | Call any store action by name (escape hatch) |

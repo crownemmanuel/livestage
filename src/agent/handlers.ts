@@ -14,9 +14,9 @@ import { normalizeGroups, sceneCodes, sceneRows } from "@/core/groups";
 import { uid } from "@/core/ids";
 import { assetTypeFor, closeOutputWindow, isTauri, openOutputWindow, resolveAssetUrls, revealAsset, saveGeneratedAsset, workspaceGet, workspaceSet, workspaceShowDir } from "@/core/platform";
 import { levelDifferences, SOUND_LEVELS, type MergeChoice } from "@/core/showMerge";
-import { CloudAheadError, listCloudShows, loadCloudSettings } from "@/core/cloud";
+import { CloudAheadError, KEEP_VERSIONS, listCloudShows, loadCloudSettings } from "@/core/cloud";
 import type { ImportPreview, IncomingPackage } from "@/core/showPackage";
-import { cloudOpen, cloudPush, exportShowPackage, isLive, openShowPackage, takeInShowPackage } from "@/engine/showTransfer";
+import { cloudOpen, cloudPush, cloudVersions, exportShowPackage, isLive, openShowPackage, takeInShowPackage } from "@/engine/showTransfer";
 import { applyUpdate, checkForUpdate, downloadUpdate, installBlocker, useUpdater } from "@/engine/updater";
 import * as runtime from "@/core/runtime";
 import type { Asset, AssetType, Cue, CueAction, CueActionType, IoMessage, MediaMarker, Project, Scene, SceneComponent, SceneRuntime, TransitionSpec } from "@/core/types";
@@ -424,7 +424,8 @@ async function importAsset(a: Args): Promise<Asset> {
 
 /** Plan, then (unless a dry run or an unanswered conflict) take in a package or cloud version. */
 async function takeInIncoming({ pkg, preview }: { pkg: IncomingPackage; preview: ImportPreview }, a: Args) {
-  const mode: "merge" | "replace" = a.mode === "merge" || a.mode === "replace" ? a.mode : preview.unrelated ? "replace" : "merge";
+  if (pkg.restore && a.mode === "merge") throw new Error("Restoring a version replaces the whole show: leave mode out (or pass replace)");
+  const mode: "merge" | "replace" = a.mode === "merge" || a.mode === "replace" ? a.mode : preview.unrelated || pkg.restore ? "replace" : "merge";
   const choices: Record<string, MergeChoice> = { ...(isObj(a.choices) ? (a.choices as Record<string, MergeChoice>) : {}) };
   const conflicts = preview.plan.items.filter((x) => x.state === "conflict");
   for (const c of conflicts) if (!choices[c.key] && (a.resolve === "local" || a.resolve === "incoming")) choices[c.key] = a.resolve;
@@ -435,6 +436,7 @@ async function takeInIncoming({ pkg, preview }: { pkg: IncomingPackage; preview:
     createdAt: pkg.manifest.createdAt,
     localVersion: preview.localVersion,
     older: preview.older || undefined,
+    restore: pkg.restore || undefined,
     mode,
     conflicts: conflicts.map((x) => ({ key: x.key, label: x.label, here: x.here, incoming: x.upstream, options: x.options })),
     incoming: preview.plan.items.filter((x) => x.state === "incoming").map((x) => ({ key: x.key, label: x.label, change: x.upstream })),
@@ -1640,7 +1642,14 @@ export const handlers: Record<AgentCommand, Handler> = {
 
   async cloud_pull(a) {
     if (!isTauri) throw new Error("Cloud sync runs in the desktop app");
-    return takeInIncoming(await cloudOpen(a.showId ? String(a.showId) : undefined), a);
+    const version = a.version === undefined || a.version === null ? undefined : Number(a.version);
+    return takeInIncoming(await cloudOpen(a.showId ? String(a.showId) : undefined, version), a);
+  },
+
+  async cloud_versions(a) {
+    if (!isTauri) throw new Error("Cloud sync runs in the desktop app");
+    const lin = P().project.lineage;
+    return { keeps: KEEP_VERSIONS, local: { sent: lin?.sent ?? null, received: lin?.received ?? null }, versions: await cloudVersions(a.showId ? String(a.showId) : undefined) };
   },
 
   async update_check() {

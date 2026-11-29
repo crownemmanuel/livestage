@@ -7,6 +7,9 @@
 //   shows/<showId>/v<n>/manifest.json   the package manifest (scene hashes, files with SHA-256)
 //   media/<sha256>                      every media file once, by content
 //
+// A push keeps the newest KEEP_VERSIONS versions of the show and removes the older ones, with the media
+// only they used. Any version still there can be restored (readCloudVersion with a version number).
+//
 // Keys and the sign-in token live in cloud.json in the app data folder: never in the show file (which
 // travels) or the repository. The password is never stored. HTTP goes through the native side
 // (src-tauri/src/cloud.rs), which streams media between disk and network.
@@ -165,11 +168,29 @@ async function exists(s: CloudSettings, path: string): Promise<boolean> {
   return true;
 }
 
+/** DELETE one object. One that is already gone counts as removed. */
+async function remove(s: CloudSettings, path: string): Promise<void> {
+  const r = await http("DELETE", `${endpoints(s).storage}/${enc(path)}`, [await authHeader(s)]);
+  if (r.status !== 200 && r.status !== 204 && r.status !== 404) throw apiError(r, `Removing ${path}`);
+}
+
+/** The "folders" directly under a prefix (every page of the listing). */
+async function listPrefixes(s: CloudSettings, prefix: string): Promise<string[]> {
+  const out: string[] = [];
+  let page = "";
+  do {
+    const r = await http("GET", `${endpoints(s).storage}?prefix=${enc(prefix)}&delimiter=${enc("/")}${page ? `&pageToken=${enc(page)}` : ""}`, [await authHeader(s)]);
+    if (r.status !== 200) throw apiError(r, "Listing the cloud");
+    const j = JSON.parse(r.body);
+    out.push(...((j.prefixes as string[] | undefined) ?? []));
+    page = j.nextPageToken ?? "";
+  } while (page);
+  return out;
+}
+
 /** The shows in the bucket, newest first. */
 export async function listCloudShows(s: CloudSettings): Promise<CloudLatest[]> {
-  const r = await http("GET", `${endpoints(s).storage}?prefix=${enc("shows/")}&delimiter=${enc("/")}`, [await authHeader(s)]);
-  if (r.status !== 200) throw apiError(r, "Listing the cloud");
-  const prefixes: string[] = JSON.parse(r.body).prefixes ?? [];
+  const prefixes = await listPrefixes(s, "shows/");
   const out = await Promise.all(prefixes.map((p) => getJson<CloudLatest>(s, `${p.replace(/\/$/, "")}/latest.json`)));
   return out.filter((x): x is CloudLatest => !!x).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
@@ -196,6 +217,106 @@ async function withRetry<T>(what: string, fn: () => Promise<T>, retryable: (v: T
   return last as T;
 }
 
+// ---------------------------------------------------------------- versions
+
+/** How many versions of a show the cloud keeps. A push removes older ones and the media only they used. */
+export const KEEP_VERSIONS = 5;
+
+/** One version kept in the cloud, for the list the operator restores from. */
+export interface CloudVersion {
+  version: number;
+  versionId?: string;
+  createdAt: string;
+  from: string;
+  showName: string;
+  scenes: number;
+  files: number;
+  megabytes: number;
+  /** The version Sync takes in (latest.json points at it). */
+  current: boolean;
+}
+
+/** The version numbers that have a folder under a show, newest first. */
+async function versionNumbers(s: CloudSettings, showId: string): Promise<number[]> {
+  const prefixes = await listPrefixes(s, `shows/${showId}/`);
+  return prefixes
+    .map((p) => Number(p.match(/\/v(\d+)\/$/)?.[1] ?? NaN))
+    .filter((n) => Number.isInteger(n))
+    .sort((a, b) => b - a);
+}
+
+/** The versions of a show the cloud still has, newest first. (A folder past the current version is a push that never finished: left out.) */
+export async function listCloudVersions(s: CloudSettings, showId: string): Promise<CloudVersion[]> {
+  needDesktop();
+  const latest = await cloudLatest(s, showId);
+  if (!latest) return [];
+  const nums = (await versionNumbers(s, showId)).filter((n) => n <= latest.version);
+  const manifests = await Promise.all(nums.map((n) => getJson<PackageManifest>(s, `shows/${showId}/v${n}/manifest.json`)));
+  return manifests
+    .filter((m): m is PackageManifest => !!m)
+    .map((m) => ({
+      version: m.version,
+      versionId: m.versionId,
+      createdAt: m.createdAt,
+      from: m.from,
+      showName: m.showName,
+      scenes: Object.keys(m.units).filter((k) => k.startsWith("scene:")).length,
+      files: m.files.length,
+      megabytes: Math.round(m.files.reduce((n, f) => n + f.size, 0) / 1e5) / 10,
+      current: m.version === latest.version,
+    }));
+}
+
+export interface PruneResult {
+  /** Version numbers removed from the cloud. */
+  versions: number[];
+  /** Media files removed (no version that is left uses them). */
+  media: number;
+}
+
+/**
+ * Keep the newest `keep` versions of a show and remove the older ones, with the media no remaining version
+ * (of any show in the bucket) uses. Media goes first and the version's manifest last, so a tidy that is
+ * interrupted is finished by the next one instead of leaving files nothing points at.
+ * (Two computers pushing in the same few seconds could have one skip an upload the other then removes;
+ * the second push is refused as "pushed meanwhile" in all but that window.)
+ */
+export async function pruneCloudVersions(s: CloudSettings, showId: string, keep = KEEP_VERSIONS): Promise<PruneResult> {
+  const latest = await cloudLatest(s, showId);
+  if (!latest) return { versions: [], media: 0 };
+  const all = await versionNumbers(s, showId);
+  const old = all.filter((n) => n <= latest.version).slice(Math.max(1, keep));
+  if (!old.length) return { versions: [], media: 0 };
+
+  const shas = async (id: string, n: number, mustExist: boolean) => {
+    const m = await getJson<PackageManifest>(s, `shows/${id}/v${n}/manifest.json`);
+    // A kept version whose manifest cannot be read could use anything: remove nothing.
+    if (!m && mustExist && n <= latest.version) throw new Error(`Cloud version v${n} has no manifest; older versions were left alone`);
+    return m?.files.map((f) => f.sha256) ?? [];
+  };
+  const candidates = new Set((await Promise.all(old.map((n) => shas(showId, n, false)))).flat());
+  // Everything that stays: this show's other versions and every version of every other show.
+  const stay: Promise<string[]>[] = all.filter((n) => !old.includes(n)).map((n) => shas(showId, n, true));
+  for (const p of await listPrefixes(s, "shows/")) {
+    const other = p.replace(/^shows\//, "").replace(/\/$/, "");
+    if (other === showId) continue;
+    for (const n of await versionNumbers(s, other)) stay.push(shas(other, n, false));
+  }
+  for (const sha of (await Promise.all(stay)).flat()) candidates.delete(sha);
+
+  let done = 0;
+  for (const sha of candidates) {
+    await progress("tidy", done++, candidates.size, `media/${sha.slice(0, 12)}…`);
+    await remove(s, `media/${sha}`);
+  }
+  for (const n of old) {
+    await remove(s, `shows/${showId}/v${n}/show.json`);
+    await remove(s, `shows/${showId}/v${n}/manifest.json`);
+  }
+  await progress("tidy", candidates.size, candidates.size, "");
+  return { versions: old, media: candidates.size };
+}
+
 // ---------------------------------------------------------------- push
 
 async function progress(phase: string, done: number, total: number, key: string) {
@@ -216,11 +337,18 @@ export interface PushResult {
   alreadyThere: number;
   megabytesUploaded: number;
   missing: string[];
+  /** Older versions (beyond the newest KEEP_VERSIONS) and their media removed from the cloud after this push. */
+  removed: PruneResult;
+  /** The push went through but the tidy-up of old versions did not (the next push tries again). */
+  tidyError?: string;
   /** The show with its new version stamp, for the caller to keep. */
   project: Project;
 }
 
-/** Send this computer's show as the next cloud version, uploading only media the cloud does not have yet. */
+/**
+ * Send this computer's show as the next cloud version, uploading only media the cloud does not have yet,
+ * then remove versions older than the newest KEEP_VERSIONS.
+ */
 export async function pushShow(s: CloudSettings, project: Project, opts: { force?: boolean } = {}): Promise<PushResult> {
   needDesktop();
   const { invoke } = await import("@tauri-apps/api/core");
@@ -293,13 +421,23 @@ export async function pushShow(s: CloudSettings, project: Project, opts: { force
   if (now && now.versionId !== latest?.versionId) throw new Error(`Another computer pushed v${now.version} meanwhile; sync first, then push again`);
   const head: CloudLatest = { format: "salvation-show-cloud", formatVersion: 1, showId, showName: stamped.name, version, versionId, createdAt: manifest.createdAt, from: manifest.from };
   await putJson(s, `shows/${showId}/latest.json`, head);
-  return { version, uploaded, alreadyThere: bySha.size - uploaded, megabytesUploaded: Math.round(bytes / 1e5) / 10, missing, project: stamped };
+  let removed: PruneResult = { versions: [], media: 0 };
+  let tidyError: string | undefined;
+  try {
+    removed = await pruneCloudVersions(s, showId);
+  } catch (e) {
+    tidyError = e instanceof Error ? e.message : String(e);
+  }
+  return { version, uploaded, alreadyThere: bySha.size - uploaded, megabytesUploaded: Math.round(bytes / 1e5) / 10, missing, removed, tidyError, project: stamped };
 }
 
 // ---------------------------------------------------------------- pull
 
-/** Read the current cloud version of a show (default: this show, or the only show in the bucket) for review. */
-export async function readCloudVersion(s: CloudSettings, showId: string | undefined, migrate: (p: Project) => Project): Promise<IncomingPackage> {
+/**
+ * Read a cloud version of a show (default: this show, or the only show in the bucket) for review: the
+ * current one, or with `version` one of the older ones the cloud still has, to restore it.
+ */
+export async function readCloudVersion(s: CloudSettings, showId: string | undefined, migrate: (p: Project) => Project, version?: number): Promise<IncomingPackage> {
   needDesktop();
   let id = showId;
   if (!id) {
@@ -310,9 +448,17 @@ export async function readCloudVersion(s: CloudSettings, showId: string | undefi
   }
   const latest = await cloudLatest(s, id);
   if (!latest) throw new Error(`No show ${id} in the cloud`);
-  const base = `shows/${id}/v${latest.version}`;
-  const [manifest, show] = await Promise.all([getJson<PackageManifest>(s, `${base}/manifest.json`), getJson<Project>(s, `${base}/show.json`)]);
-  if (!manifest || !show) throw new Error(`Cloud version v${latest.version} is incomplete`);
+  const restore = version !== undefined;
+  const n = version ?? latest.version;
+  if (!Number.isInteger(n) || n < 1 || n > latest.version) throw new Error(`The cloud has no v${n} of this show (its current version is v${latest.version})`);
+  const base = `shows/${id}/v${n}`;
+  const [manifest, show, head] = await Promise.all([
+    getJson<PackageManifest>(s, `${base}/manifest.json`),
+    getJson<Project>(s, `${base}/show.json`),
+    restore && n !== latest.version ? getJson<PackageManifest>(s, `shows/${id}/v${latest.version}/manifest.json`) : null,
+  ]);
+  if (!manifest && !show && restore) throw new Error(`The cloud no longer has v${n}: it keeps the newest ${KEEP_VERSIONS} versions`);
+  if (!manifest || !show) throw new Error(`Cloud version v${n} is incomplete`);
   if (manifest.formatVersion > PACKAGE_FORMAT_VERSION) throw new Error("This cloud version was made by a newer version of the app; update this computer first");
   const { invoke } = await import("@tauri-apps/api/core");
   return {
@@ -320,6 +466,9 @@ export async function readCloudVersion(s: CloudSettings, showId: string | undefi
     manifest,
     show: migrate(show),
     via: "cloud",
+    // Going back to an older version is a decision about the newer ones too: they count as seen, so the
+    // restored show can be pushed as the next version and other computers take it as a plain update.
+    ...(restore ? { restore: true, supersedes: [...(head?.ancestry ?? []), ...(latest.versionId ? [latest.versionId] : [])] } : {}),
     async copyFiles(files) {
       const out = { copied: [] as string[], skipped: [] as string[], failed: [] as [string, string][] };
       let done = 0;

@@ -127,6 +127,10 @@ if (status.error) {
   ok("schema io lists StageLight", ioSchema.json?.io?.outgoing?.some((m: { type: string }) => m.type === "stagelight") && Array.isArray(ioSchema.json?.io?.stagelight?.shapes), ioSchema.error ?? "");
   const cloud = await call("cloud_status");
   ok("cloud_status", typeof cloud.json?.configured === "boolean", cloud.error ?? (cloud.json?.configured ? `${cloud.json.project}, signed in: ${cloud.json.signedIn}` : "not set up"));
+  if (cloud.json?.signedIn && cloud.json?.local?.showId && cloud.json?.cloud?.some((c: { showId: string }) => c.showId === cloud.json.local.showId)) {
+    const vers = await call("cloud_versions");
+    ok("cloud_versions", Array.isArray(vers.json?.versions), vers.error ?? `${vers.json?.versions?.length} version(s) kept, newest v${vers.json?.versions?.[0]?.version}`);
+  }
   if (status.json.app.desktop) {
     // Asks GitHub; before the first published release it must still explain itself.
     const upd = await call("update_check");

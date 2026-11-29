@@ -2,7 +2,7 @@
 // operator UI and the agent both use. Taking in another version never happens silently while a scene
 // is live on the wall: the caller has to say so.
 
-import { loadCloudSettings, pushShow, readCloudVersion, type CloudSettings } from "@/core/cloud";
+import { listCloudVersions, loadCloudSettings, pushShow, readCloudVersion, type CloudSettings, type CloudVersion } from "@/core/cloud";
 import { exportPackage, importPackage, previewImport, readPackage, type ImportOptions, type ImportPreview, type IncomingPackage } from "@/core/showPackage";
 import { migrateProject, useProject } from "@/store/project";
 import { useShow } from "@/store/show";
@@ -47,7 +47,7 @@ export async function takeInShowPackage(pkg: IncomingPackage, opts: ImportOption
   const res = await importPackage(P.project, pkg, opts);
   await useProject.getState().replaceProject(res.project);
   await useProject.getState().save();
-  return { version: pkg.manifest.version, via: pkg.via ?? "package", scenes: res.project.scenes.length, copied: res.copied, alreadyHere: res.skipped, failed: res.failed, missing: res.missing, keptOwnDiffering: res.keptOwnDiffering };
+  return { version: pkg.manifest.version, via: pkg.via ?? "package", restored: !!pkg.restore, scenes: res.project.scenes.length, copied: res.copied, alreadyHere: res.skipped, failed: res.failed, missing: res.missing, keptOwnDiffering: res.keptOwnDiffering };
 }
 
 // ---------------------------------------------------------------- cloud sync
@@ -70,12 +70,32 @@ export async function cloudPush(opts: { allowLive?: boolean; force?: boolean } =
     p.lineage = res.project.lineage;
   });
   await useProject.getState().save();
-  return { version: res.version, uploaded: res.uploaded, alreadyInCloud: res.alreadyThere, megabytesUploaded: res.megabytesUploaded, missing: res.missing };
+  return {
+    version: res.version,
+    uploaded: res.uploaded,
+    alreadyInCloud: res.alreadyThere,
+    megabytesUploaded: res.megabytesUploaded,
+    missing: res.missing,
+    removedVersions: res.removed.versions,
+    removedMedia: res.removed.media,
+    tidyError: res.tidyError,
+  };
 }
 
-/** Read the current cloud version (nothing changes) and plan the merge, like opening a package. */
-export async function cloudOpen(showId?: string): Promise<{ pkg: IncomingPackage; preview: ImportPreview }> {
+/**
+ * Read the current cloud version (nothing changes) and plan the merge, like opening a package. With
+ * `version`, read that older version instead, to restore it (it replaces the whole show).
+ */
+export async function cloudOpen(showId?: string, version?: number): Promise<{ pkg: IncomingPackage; preview: ImportPreview }> {
   const s = await cloudSettingsOrThrow();
-  const pkg = await readCloudVersion(s, showId ?? useProject.getState().project.lineage?.showId, migrateProject);
+  const pkg = await readCloudVersion(s, showId ?? useProject.getState().project.lineage?.showId, migrateProject, version);
   return { pkg, preview: previewImport(useProject.getState().project, pkg) };
+}
+
+/** The versions of a show the cloud still has (default: this show), newest first. */
+export async function cloudVersions(showId?: string): Promise<CloudVersion[]> {
+  const s = await cloudSettingsOrThrow();
+  const id = showId ?? useProject.getState().project.lineage?.showId;
+  if (!id) throw new Error("This show has never been pushed or synced; pass showId (cloud_status lists the cloud's shows)");
+  return listCloudVersions(s, id);
 }

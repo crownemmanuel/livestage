@@ -49,13 +49,24 @@ More → Cloud sync: paste the config and press **Save keys**, then sign in with
 - **Sync from cloud** (show computer): reads the cloud's latest version and opens the same review as a package (versions, conflicts, Merge or Replace). Media is downloaded only when missing or different, and every download is checked against its hash.
 - While a scene is live, both buttons stay disabled until you tick "A scene is live on the wall. Sync or push anyway".
 
+### Going back to an earlier version
+
+More → Cloud sync lists the **versions in the cloud** (number, when and where each was made, scenes, media size; the one Sync takes in is marked *current*). **Restore…** on a version opens the review, and **Restore v5** puts this computer's show back to that version:
+
+- It replaces the whole show (there is nothing to merge): changes made since that are not in that version are lost on this computer. Its own settings (output display, MIDI ports) stay, and the sound levels are asked about as always.
+- Media that version used is downloaded again if it is no longer here.
+- The cloud and the other computers do not change yet. **Push this version** then sends the restored show as the next version (restoring v5 while the cloud is at v9 gives v10 with v5's content), and the other computers take it as a plain update on their next Sync. Nothing is rewritten: v9 is still in the list if you change your mind.
+- Restoring the *current* version is the way to throw away this computer's own changes.
+
+**The cloud keeps the newest 5 versions of a show.** After each push, older versions are removed, together with the media that no remaining version (of any show in the bucket) uses. Media a kept version still uses is never removed, so every version in the list restores completely. The first push after updating to this version of the app removes everything older than the newest five.
+
 ### What is in the bucket
 
 ```
 shows/<showId>/latest.json         the current version (written last, so a half-finished push is never current)
-shows/<showId>/v<n>/show.json      the show, as in a package
+shows/<showId>/v<n>/show.json      the show, as in a package (the newest 5 versions are kept)
 shows/<showId>/v<n>/manifest.json  the package manifest
-media/<sha256>                     each media file once, by content
+media/<sha256>                     each media file once, by content (removed when no kept version uses it)
 ```
 
 Firebase Storage alone holds everything (no Firestore): one service and one set of rules, and no document size limit for large show files. The app talks to the Firebase REST APIs from its native side (`src-tauri/src/cloud.rs`), streaming media between disk and network.
@@ -144,6 +155,7 @@ A scene's hash covers its content (components, cues, camera, look, notes). Its t
 - `cloud_status`: set up or not, the signed-in account, local versions, the cloud's shows and versions.
 - `cloud_push {force?, allowLive?}`: push this show (refused, with the reason, when the cloud is ahead).
 - `cloud_pull {dryRun | choices | resolve, mode?, showId?, allowLive?}`: the same as `package_import`, from the cloud.
+- `cloud_versions {showId?}`: the versions the cloud still has. `cloud_pull {version: 5}` restores one (always a replace; `dryRun` shows what differs); `cloud_push` afterwards makes it current for the other computers.
 - `workspace_get`, `workspace_set {path}`: this computer's workspace root and the current show's folder (see above); `list_assets` shows each asset's `rel`.
 - Keys and sign-in are only entered by the operator in the app.
 
