@@ -31,7 +31,7 @@ type Source = {
   build: string;
 };
 
-// Both are GPL v3 builds (they carry x264, the software H.264 encoder the optimiser falls back to
+// These are GPL v3 builds (they carry x264, the software H.264 encoder the optimiser falls back to
 // when there is no hardware encoder). ffmpeg runs as a separate program the app starts, so the
 // app's own licence is not affected, but a copy of the ffmpeg source for the version shipped must
 // stay available: https://github.com/FFmpeg/FFmpeg/tree/n<version>.
@@ -43,6 +43,14 @@ const SOURCES: Record<string, Source> = {
     entry: "ffmpeg",
     licence: "GPL v3",
     build: "Martin Riedl static build (ffmpeg.martin-riedl.de), macOS arm64, VideoToolbox + x264",
+  },
+  "x86_64-apple-darwin": {
+    version: "9.0.2",
+    url: "https://ffmpeg.martin-riedl.de/download/macos/amd64/1789931006_9.0.2/ffmpeg.zip",
+    sha256: "7c6b4125b191cbf773832dc51f424cf2b6bb7da43007d1e066f95909e47cacd4",
+    entry: "ffmpeg",
+    licence: "GPL v3",
+    build: "Martin Riedl static build (ffmpeg.martin-riedl.de), macOS x64, VideoToolbox + x264",
   },
   "x86_64-pc-windows-msvc": {
     version: "9.0.2",
