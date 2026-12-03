@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { speakerLabel } from "@/engine/speakers";
 import {
   ArrowRightLeft,
@@ -339,12 +339,26 @@ function TakeBar() {
   const scene = useProject(selectedScene);
   const assets = useProject((s) => s.project.assets);
   const next = useShow((s) => s.nextTransition);
-  const liveSceneId = useShow((s) => (s.program.standby ? null : (s.program.runtime?.scene.id ?? null)));
-  const busy = useShow((s) => !!s.program.transition);
+  const transition = useShow((s) => s.program.transition);
+  const busy = !!transition;
   const spec: TransitionSpec | null = next ?? scene?.transition ?? null;
   const setSpec = (p: Partial<TransitionSpec>) => spec && useShow.getState().setNextTransition({ ...spec, ...p });
   const videos = assets.filter((a) => a.type === "video");
-  const isLiveAlready = !!scene && liveSceneId === scene.id;
+  const wipe = useRef<HTMLSpanElement>(null);
+  const startedAt = transition?.startedAt;
+  const duration = transition?.spec.duration;
+  // Read the show's clock rather than starting a separate UI timer: the wipe follows the actual TAKE.
+  useEffect(() => {
+    if (startedAt === undefined || duration === undefined) return;
+    let frame = 0;
+    const tick = () => {
+      const progress = clamp((now() - startedAt) / Math.max(1, duration * 1000), 0, 1);
+      if (wipe.current) wipe.current.style.transform = `scaleX(${progress})`;
+      if (progress < 1) frame = requestAnimationFrame(tick);
+    };
+    tick();
+    return () => cancelAnimationFrame(frame);
+  }, [startedAt, duration]);
 
   return (
     <div className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-border bg-gradient-to-b from-card to-well p-2 shadow-[inset_0_1px_0_0_rgb(255_255_255/0.04)]" role="group" aria-label="Transition controls">
@@ -376,8 +390,9 @@ function TakeBar() {
       <Button
         disabled={!scene || busy}
         onClick={() => scene && firstPress("take") && void takeScene(scene.id)}
-        className="ml-auto h-11 min-w-[200px] gap-2 rounded-lg bg-live font-key text-[17px] font-bold tracking-wide text-white shadow-[0_0_20px_-6px] shadow-live hover:bg-live/85 disabled:bg-muted disabled:shadow-none"
-        title="Ctrl/⌘ + Enter"
+        className={cn("relative h-9 w-full min-w-0 overflow-hidden rounded-lg border border-white/10 px-1 font-key text-[13px] font-bold text-white shadow-[0_0_22px_-6px] shadow-live disabled:opacity-100", busy || !scene ? "bg-muted shadow-none" : "bg-gradient-to-b from-red-500 to-red-600 hover:from-red-400 hover:to-red-500")}
+        aria-busy={busy}
+        title={busy ? "Transition in progress" : "Ctrl/⌘ + Enter"}
       >
         {busy && <span key={startedAt} ref={wipe} aria-hidden="true" className="pointer-events-none absolute inset-0 origin-left bg-gradient-to-b from-red-500 to-red-600" style={{ transform: "scaleX(0)" }} />}
         <span className="relative flex items-center justify-center gap-2">
@@ -387,7 +402,7 @@ function TakeBar() {
       <Button
         variant="secondary"
         disabled={!scene || busy}
-        onClick={() => scene && void takeScene(scene.id, { ...scene.transition, kind: "cut", duration: 0 })}
+        onClick={() => scene && firstPress("take") && void takeScene(scene.id, { ...scene.transition, kind: "cut", duration: 0 })}
         className="h-7 w-full rounded-md border border-border bg-gradient-to-b from-muted to-card font-key text-[12px] font-semibold"
         title="Switch the preview to live immediately"
       >
