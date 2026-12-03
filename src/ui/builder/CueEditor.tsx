@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { create } from "zustand";
 import { ArrowDown, ArrowRightLeft, ArrowUp, Clapperboard, Copy, CornerDownRight, Megaphone, Timer as TimerIcon, Crop, Eye, Footprints, Gauge, Image, LampCeiling, Layers, Lightbulb, ListOrdered, MapPin, MessageSquareText, PawPrint, Play, Plus, Power, Radio, Route, SlidersHorizontal, SlidersVertical, Snowflake, Sparkles, Sun, Timer, Trash2, Users, Video, Volume2, VolumeX, X } from "lucide-react";
+import { driverLayers } from "@/core/drive";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
@@ -33,6 +34,7 @@ import { audioRoleOf } from "@/engine/mixer";
 import { FireField } from "./FireField";
 import { flowNext } from "@/core/groups";
 import { formatClock } from "@/core/timers";
+import { SpeakerChooser } from "../show/SpeakerPicker";
 
 /**
  * "hog", "stagelight" and "soundApp" are Send actions preset to a Hog 4, StageLight or StageMics
@@ -59,6 +61,7 @@ export const ACTION_INFO: Record<MenuType, { label: string; icon: ReactNode }> =
   effect: { label: "Effect", icon: <Sparkles /> },
   "effect.param": { label: "Effect setting", icon: <SlidersHorizontal /> },
   "media.speed": { label: "Video speed", icon: <Gauge /> },
+  drive: { label: "Walk to (hold to move)", icon: <Footprints /> },
   timeOfDay: { label: "Time of day", icon: <Sun /> },
   names: { label: "Family tree", icon: <Users /> },
   route: { label: "Map route", icon: <Route /> },
@@ -74,7 +77,7 @@ export const ACTION_INFO: Record<MenuType, { label: string; icon: ReactNode }> =
 
 export const MENU: { group: string; types: MenuType[] }[] = [
   { group: "Lighting & sound", types: ["hog", "stagelight", "soundApp", "blackout", "sound", "audio.fade", "announce", "send"] },
-  { group: "Picture", types: ["clip", "layer", "background", "effect", "effect.param", "media.speed", "timeOfDay", "names", "route"] },
+  { group: "Picture", types: ["clip", "layer", "background", "effect", "effect.param", "media.speed", "drive", "timeOfDay", "names", "route"] },
   { group: "Camera", types: ["camera", "framing"] },
   { group: "Show", types: ["takeScene", "timer", "clock"] },
   { group: "Lion", types: ["lion", "lion.moveTo", "lion.place", "actor.visible"] },
@@ -160,6 +163,8 @@ export function defaultAction(type: CueActionType, scene: Scene, scenes: Scene[]
       return { type, layerId: scene.components.find((c) => c.kind === "route")?.id ?? "", op: "play", delay: 0 };
     case "media.speed":
       return { type, layerId: scene.components.find((c) => c.kind === "video" || (c.kind === "background" && c.source === "media"))?.id ?? "", rate: 4, duration: 2, delay: 0 };
+    case "drive":
+      return { type, layerId: driverLayers(scene)[0]?.id ?? "", to: 0.5, delay: 0 };
     case "framing": {
       const f = currentPreviewFraming();
       return { type, ...f, duration: 4, delay: 0 };
@@ -479,10 +484,13 @@ export function ActionRow({ a, scene, scenes, onChange, onRemove }: { a: CueActi
             onChange={(v) => {
               inheritSoundRole(a.assetId, v);
               onChange({ ...a, assetId: v });
+              carrySoundSwap(scene.id, a.assetId, v);
             }}
             placeholder="Choose a sound…" title="Choose a sound" className="h-6 w-[220px] text-[11px]" />
           {lbl("vol")}
           <NumberInput className="h-6 w-14" value={a.volume} min={0} max={1} step={0.05} onChange={(v) => onChange({ ...a, volume: v })} />
+          {lbl("on")}
+          <SpeakerChooser value={a.speakers} onChange={(v) => onChange({ ...a, speakers: v })} />
           <label className="flex items-center gap-1 text-[10.5px] text-muted-foreground" title="Off: the sound fades out when another scene is taken. On: it carries on into the next scene.">
             <Switch size="sm" checked={!!a.keepPlaying} onCheckedChange={(v) => onChange({ ...a, keepPlaying: v })} />
             keep playing into next scene
@@ -656,6 +664,16 @@ export function ActionRow({ a, scene, scenes, onChange, onRemove }: { a: CueActi
         </>
       );
       break;
+    case "drive":
+      body = (
+        <>
+          {sel(a.layerId, driverLayers(scene).map((c) => ({ value: c.id, label: c.name })), (v) => onChange({ ...a, layerId: v }), "w-[160px]")}
+          {lbl("walks to")}
+          <NumberInput className="h-6 w-14" value={Math.round(a.to * 100)} min={0} max={100} step={5} onChange={(v) => onChange({ ...a, to: Math.min(1, Math.max(0, v / 100)) })} />
+          {lbl("% of its way, then stops")}
+        </>
+      );
+      break;
     case "takeScene":
       body = (
         <>
@@ -713,6 +731,30 @@ export function ActionRow({ a, scene, scenes, onChange, onRemove }: { a: CueActi
  * A sound swapped into a cue takes the role of the one it replaces (music, voice, ambience, effect: its track on the
  * timeline and its group in the mixer), unless the new file already has a role of its own.
  */
+/**
+ * A sound swapped for another in a cue: once nothing in the scene plays the old one any more, what named it
+ * (fade-outs, a sound's fade-others, the preview's solo) names the new one, so the new sound fades where the
+ * old one did instead of the old one turning into a ghost "carried in from an earlier scene".
+ */
+function carrySoundSwap(sceneId: string, from: string | null, to: string | null) {
+  if (!from || !to || from === to) return;
+  const scene = useProject.getState().project.scenes.find((s) => s.id === sceneId);
+  if (!scene || scene.cues.some((c) => c.actions.some((x) => x.type === "sound" && x.assetId === from))) return;
+  const old = `sound:${from}`;
+  const swap = <T extends "all" | string[]>(w: T): T => (Array.isArray(w) ? (w.map((k) => (k === old ? `sound:${to}` : k)) as T) : w);
+  const names = (w: "all" | string[]) => Array.isArray(w) && w.includes(old);
+  if (scene.cues.some((c) => c.actions.some((x) => (x.type === "audio.fade" && names(x.which)) || (x.type === "sound" && x.fadeOthers && names(x.fadeOthers.which)))))
+    useProject.getState().updateScene(sceneId, (s) => {
+      for (const c of s.cues)
+        for (const x of c.actions) {
+          if (x.type === "audio.fade") x.which = swap(x.which);
+          else if (x.type === "sound" && x.fadeOthers) x.fadeOthers = { ...x.fadeOthers, which: swap(x.fadeOthers.which) };
+        }
+    });
+  const { solo, setSolo } = useShow.getState();
+  if (solo.includes(old)) setSolo(solo.map((k) => (k === old ? `sound:${to}` : k)));
+}
+
 function inheritSoundRole(from: string | null, to: string | null) {
   if (!from || !to || from === to) return;
   const st = useProject.getState();

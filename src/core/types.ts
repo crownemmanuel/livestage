@@ -28,14 +28,30 @@ export interface Asset {
    * arrived in a show package or sync; when that file is there, it is played instead of `url`.
    */
   file?: string;
+  /**
+   * Place in this computer's workspace: `<scene folder>/<images|audio|video|other>/<file>`, relative to the
+   * show's folder `<workspace>/<show>/` (see docs/SHOW_PACKAGE.md). When that file is there it is played
+   * instead of `file` / `url`; shows without it keep working as before.
+   */
+  rel?: string;
   /** Portable key of the HEVC-alpha twin (see `macUrl`). */
   macFile?: string;
+  /** Workspace place of the HEVC-alpha twin (see `rel`). */
+  macRel?: string;
   /** Blob URLs disappear when the app reloads. */
   ephemeral?: boolean;
   /** Video/image declares an alpha channel (WebM VP9 alpha, HEVC alpha, PNG). */
   hasAlpha?: boolean;
   /** HEVC-with-alpha twin of a transparent WebM, played on WebKit (macOS), which cannot decode VP9 alpha. */
   macUrl?: string;
+  /**
+   * Alpha-packed video: one ordinary opaque H.264 file at twice the picture's height, the colour
+   * (premultiplied by the matte) in the top half and the matte (alpha as greyscale) in the bottom half.
+   * The shader puts the two together, so a cut-out plays on the GPU path on every platform from one
+   * file: no HEVC-alpha / VP9-alpha twins and no per-frame CPU copy on WebKit (docs/ARCHITECTURE.md,
+   * "Media formats"). `hasAlpha` stays true (the picture is transparent); `macUrl` is not used.
+   */
+  alphaPacked?: boolean;
   /** Ships with the app (served from /media); never deleted from disk. */
   builtIn?: boolean;
   /** What the file is (codec, size, frame rate, keyframes), read when it was imported or optimised. */
@@ -69,7 +85,16 @@ export interface OutputSettings {
   standby: { text: string; subtext: string; assetId: string | null; color: string };
   /** How a show timer looks when it is put on screen over everything. */
   timerOverlay: TimerOverlayStyle;
+  /** What plays the wall's videos (render/layers/video.ts playsWithCodecs). Unset = "auto". */
+  videoEngine?: VideoEngine;
 }
+
+/**
+ * auto: WebCodecs on the Mac (its platform player can hold the GPU process for seconds), the platform player
+ * elsewhere; webcodecs: WebCodecs wherever it is available; element: the platform's <video> everywhere.
+ * Transparent cut-outs and files WebCodecs cannot play use the platform player in every case.
+ */
+export type VideoEngine = "auto" | "webcodecs" | "element";
 
 export type OverlayPosition = "top-left" | "top" | "top-right" | "left" | "center" | "right" | "bottom-left" | "bottom" | "bottom-right";
 
@@ -183,7 +208,11 @@ export interface LayerMask {
   feather: number;
 }
 
-export type EntranceKind = "none" | "fade" | "slide-left" | "slide-right" | "slide-up" | "scale";
+/**
+ * How a layer comes on or goes off. slide-* move a little and fade; off-left / off-right move a set piece all the way
+ * past that edge of the wall (or in from it) at full opacity, never fading.
+ */
+export type EntranceKind = "none" | "fade" | "slide-left" | "slide-right" | "slide-up" | "scale" | "off-left" | "off-right";
 
 export interface EntranceExit {
   enter: EntranceKind;
@@ -226,6 +255,8 @@ export interface BackgroundComponent extends ComponentBase {
   crop: Crop;
   /** Vertical framing when the plate is taller than the wall: 0 shows the top, 1 the bottom. */
   anchorY?: number;
+  /** Horizontal position: slides the picture left (-) or right (+) by this share of the wall's width, same size. */
+  offsetX?: number;
   opacity: number;
   /** Crossfade / relight duration when this background is activated. */
   transitionDuration: number;
@@ -233,6 +264,25 @@ export interface BackgroundComponent extends ComponentBase {
   kenBurns?: KenBurns;
   /** 2.5D depth: how much the plate drifts with the camera sway (0 = locked). Cut-out actors drift 1.6× more. */
   parallax?: number;
+}
+
+/**
+ * Hold to move: the operator moves this layer by holding an arrow key (→ forward, ← back, ↑ / ↓ faster / slower),
+ * so a crowd on the wall keeps pace with the cast. It travels from where it stands (screen.x) up to `distance`
+ * further on, and stops there. Other layers can follow it: a walk cycle shown only while it moves, a standing
+ * loop shown only while it stops, a lit plate uncovered up to the crowd as it goes (`reveal`).
+ */
+export interface LayerDrive {
+  /** Follow this layer's drive instead of having one of its own (same travel, same moving / stopped). */
+  follow?: string;
+  /** How far it travels, in wall widths (negative = to the left). */
+  distance: number;
+  /** Wall widths per second at normal speed: the speed its feet walk at, so they never skate. */
+  speed: number;
+  /** When it shows: always (default), only while moving (a walk cycle), only while stopped (standing still). */
+  show?: "always" | "moving" | "stopped";
+  /** Do not move: uncover the layer from the left up to the driven layer's centre + `lead` (wall widths), feathered by mask.feather. */
+  reveal?: { lead: number };
 }
 
 export interface MediaLayerCommon {
@@ -245,6 +295,8 @@ export interface MediaLayerCommon {
   blend: BlendMode;
   anim: EntranceExit;
   walker: WalkerSettings;
+  /** Hold to move (see LayerDrive). Absent: the layer stays where it is. */
+  drive?: LayerDrive;
 }
 
 export interface VideoLayerComponent extends ComponentBase, MediaLayerCommon {
@@ -555,6 +607,8 @@ export interface TransitionSpec {
   direction?: "left" | "right" | "up" | "down";
   /** For wipe/burn: edge softness (0..1). */
   softness?: number;
+  /** For video: seconds it fades into the scene at its end. Unset or 0: a cut. */
+  fadeOut?: number;
 }
 
 export type CueAction =
@@ -597,6 +651,8 @@ export type CueAction =
       levels?: SoundLevel[];
       /** When this sound starts, fade other audio out (null/absent = leave it). See AudioFadeOut. */
       fadeOthers?: AudioFadeOut | null;
+      /** Surround speakers it plays on (absent/empty = the main output). See SpeakerId. */
+      speakers?: SpeakerId[];
     }
   /**
    * Fade audio out at this moment: cue sounds and video sound named by mixer key (`sound:<assetId>`,
@@ -615,6 +671,8 @@ export type CueAction =
   | { type: "route"; layerId: string; op: "play" | "reset" | "complete"; delay: number }
   /** Ramp a video's playback speed (time-lapse stings, the rewind, the run). */
   | { type: "media.speed"; layerId: string; rate: number; duration: number; delay: number }
+  /** Hold to move, from a cue: walk the drive layer to `to` (share of its distance, 0 = where it stands, 1 = the end) at its own speed, then stop. */
+  | { type: "drive"; layerId: string; to: number; delay: number }
   /** Glide the picture's framing (zoom / reposition), e.g. a slow push-in on a video plate. */
   | { type: "framing"; zoom: number; x: number; y: number; duration: number; delay: number }
   /** Change one live parameter of an effect (stars turn red, snow gets heavier…). */
@@ -750,6 +808,22 @@ export interface Project {
   cueTimings?: Record<string, Record<string, number>>;
   /** Where this copy of the show came from, so a show package or sync can tell local edits from incoming ones. */
   lineage?: ShowLineage;
+  /**
+   * Photos of the room the wall stands in (one per lighting state: house lights, warm, night...), for the Room
+   * view: a scene or an image is drawn onto the photo's LED wall to see how it looks to the audience. Show data,
+   * so a show's own photos (with its sets) travel with it and never with the app.
+   */
+  roomViews?: RoomView[];
+}
+
+/** A photo of the room with the LED wall's corners marked on it (ui/room/RoomMode.tsx). */
+export interface RoomView {
+  id: string;
+  name: string;
+  /** An image asset: the photo. */
+  assetId: string;
+  /** The wall's corners on the photo, top-left, top-right, bottom-right, bottom-left, as fractions of its width and height. */
+  wall: [number, number][];
 }
 
 /**
@@ -792,6 +866,8 @@ export interface Announcement {
   pinned?: boolean;
   /** Shown in red (for "technical difficulties" and other emergencies). */
   urgent?: boolean;
+  /** Surround speakers it plays on (absent/empty = the main output). */
+  speakers?: SpeakerId[];
 }
 
 /** A timer's live state: counting toward `endsAt` (wall ms), or paused with `remaining` seconds. */
@@ -960,6 +1036,13 @@ export interface RouteRuntime {
   progress: Tween;
 }
 
+/**
+ * A surround speaker. Which sound card and channel each one is lives on this computer (Settings → Audio,
+ * engine/speakers.ts), not in the show file. A sound sent to both of a pair (left + right, back1 + back2)
+ * plays its left channel on the first and its right channel on the second; sent to one alone it plays in mono.
+ */
+export type SpeakerId = "left" | "right" | "back1" | "back2";
+
 export interface SoundEvent {
   id: string;
   /** Empty for a fade alone (the audio.fade action): nothing starts, `fadeOthers` fades what it names. */
@@ -980,6 +1063,8 @@ export interface SoundEvent {
   levels?: SoundLevel[];
   /** Other audio this sound fades out as it starts (see the sound action). */
   fadeOthers?: AudioFadeOut;
+  /** Surround speakers it plays on (see the sound action); absent = the main output. */
+  speakers?: SpeakerId[];
   /**
    * Started part-way through by the music chase or carried in from an earlier scene: it starts where the clock
    * says it is (however late) with a short fade-in, instead of from the top. `at` is when its file began, so it
@@ -1062,6 +1147,13 @@ export interface SceneRuntime {
   cuePointer: number;
   /** Cues already fired in this run of the scene (GO, scene time, follow or a video marker). */
   fired?: string[];
+  /**
+   * Scene time (ms) each cue last fired in this run, kept when a seek un-fires it: a scrub back and
+   * forth replays the run as it happened (see seekScene in engine/operator.ts).
+   */
+  firedAt?: Record<string, number>;
+  /** Wall ms of the last seek that rebuilt this run's state (seekScene): audio hosts resync their sounds to it. */
+  rebuiltAt?: number;
   /** Video actors: the clips scheduled so far (scene time ms). */
   clipActors: Record<string, ClipActorRuntime>;
   /** One-shot effect events (shake, projectile): scene time they fired. */
@@ -1073,6 +1165,20 @@ export interface SceneRuntime {
   /** One-shot sounds (scene time). */
   sounds?: SoundEvent[];
   framing?: { from: Framing; to: Framing; at: number; dur: number };
+  /** Hold-to-move layers (by the id of the layer the keys move): where each was at `at` and how fast it goes since. */
+  drives?: Record<string, DriveRuntime>;
+  /** Operator speed for hold-to-move (1 = the layer's own speed); ↑ / ↓ change it. */
+  driveRate?: number;
+}
+
+/** A hold-to-move layer since its last change: `off` (wall widths travelled from its start) and `trav` (distance walked, both ways) at scene time `at`, moving at `v` × its speed since. */
+export interface DriveRuntime {
+  at: number;
+  off: number;
+  trav: number;
+  v: number;
+  /** Stop when `off` reaches this (a cue's walk to a point); absent = go until the key is let go or the end. */
+  to?: number;
 }
 
 export interface ClipSegment {
@@ -1135,7 +1241,7 @@ export interface ProgramState {
   /** A show timer put on screen over everything (the label travels with it for the output window). */
   timerOverlay?: { timerId: string; label: string } | null;
   /** The announcement playing (or last played); `stoppedAt` set when it was stopped early. */
-  announce?: { key: string; id: string; assetId: string; volume: number; at: number; stoppedAt?: number };
+  announce?: { key: string; id: string; assetId: string; volume: number; at: number; stoppedAt?: number; speakers?: SpeakerId[] };
   /**
    * Live mixer: the operator's volume trim per audio source, multiplied into the designed volume
    * (1 = as designed, 0 = silent). Keys: `sound:<assetId>` for cue sounds, a component id for the sound

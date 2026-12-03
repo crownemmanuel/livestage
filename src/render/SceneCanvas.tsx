@@ -1,11 +1,11 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Canvas, createPortal, useFrame, useThree } from "@react-three/fiber";
 import * as THREE from "three";
 import { clamp, easeIn, easeOut, now } from "@/core/clock";
 import { evalCamera, followPose } from "@/core/runtime";
 import type { ActorPoses, Asset, LookSettings, SceneRuntime } from "@/core/types";
 import { PostFX } from "./post";
-import { makeFrameState, StageContext, updateFrame, useStage, type SlotRole, type StageCtx, type TransitionView } from "./frame";
+import { makeFrameState, StageContext, unseenSlots, updateFrame, useStage, type SlotRole, type StageCtx, type TransitionView } from "./frame";
 import { Sky } from "./env/Sky";
 import { Rocks, Terrain, Trees } from "./env/Terrain";
 import { Grass } from "./env/Grass";
@@ -97,6 +97,9 @@ export function SceneCanvas(p: SceneCanvasProps) {
         gl.toneMapping = THREE.ACESFilmicToneMapping;
         gl.toneMappingExposure = 1.05;
         gl.outputColorSpace = THREE.SRGBColorSpace;
+        // three reads every program's info logs on its first use to report shader errors: a round trip to the GPU
+        // process per program, on the main thread, the frame a new scene first draws. Only while developing.
+        gl.debug.checkShaderErrors = import.meta.env.DEV;
         glRef.current = gl;
         instrumentUploads(gl.getContext());
         const el = gl.domElement;
@@ -122,15 +125,75 @@ export function SceneCanvas(p: SceneCanvasProps) {
         el.addEventListener("webglcontextrestored", rebuild);
       }}
       style={{ position: "absolute", inset: 0 }}
+      // Lets the wall video link (engine/wallVideo.ts, loaded only while it is on) find the preview canvas.
+      data-stage-role={p.role}
     >
       <StageContext.Provider value={ctx}>
         {limited && <FrameLimiter fps={p.targetFps} />}
         <FrameDriver />
         <CameraRig />
-        <SceneContent runtime={p.runtime} background={p.background} onCapture={p.onCapture} />
+        <Sliced>
+          <SceneContent runtime={p.runtime} background={p.background} onCapture={p.onCapture} />
+        </Sliced>
       </StageContext.Provider>
     </Canvas>
   );
+}
+
+/**
+ * Builds the scene's content as a transition, so React renders it in slices of a few milliseconds between frames
+ * instead of in one task. A TAKE mounts a whole scene tree in every window that shows it (hundreds of components
+ * and three objects): measured 60-110 ms of main thread in one go in a development build, during which every
+ * other canvas of the window, the scene going out included, stood still while its videos played on, then jumped.
+ * The canvas draws nothing until its content is there and its shaders are compiled (see the compositor), and a
+ * new scene comes in under a transition, so building it over a few frames shows nowhere.
+ */
+function Sliced({ children }: { children: ReactNode }) {
+  const [on, setOn] = useState(false);
+  useEffect(() => startTransition(() => setOn(true)), []);
+  return on ? <>{children}</> : null;
+}
+
+/**
+ * Keep one failing layer from freezing the wall. Every canvas in a window is drawn from one shared
+ * animation-frame loop, one canvas after the other, with nothing catching errors: a per-frame callback
+ * that throws (a layer meeting data it did not expect) ends that frame there, every frame, so the canvases
+ * after it are never drawn again (the incoming scene behind a failing outgoing one, say), and no error
+ * boundary sees it. Each per-frame callback of this canvas is therefore run guarded: one that throws is
+ * reported once, skipped for a second and tried again, while everything else keeps drawing.
+ */
+type FrameRef = { current: (...args: unknown[]) => void };
+function makeFrameGuard(role: SlotRole) {
+  const guarded = new WeakSet<object>();
+  let seen: unknown = null;
+  let seenLength = -1;
+  const guard = (ref: FrameRef) => {
+    if (guarded.has(ref)) return;
+    guarded.add(ref);
+    let inner = ref.current;
+    let failedAt = 0;
+    let reported = 0;
+    const run = (...args: unknown[]) => {
+      if (failedAt && performance.now() - failedAt < 1000) return;
+      try {
+        inner(...args);
+        failedAt = 0;
+      } catch (e) {
+        failedAt = performance.now();
+        if (reported++ < 3) recordError(`Render error in the ${role === "live" ? "program" : role} picture (that layer is skipped and retried): ${e instanceof Error ? e.message : String(e)}`);
+      }
+    };
+    // The same ref object stays registered (the loop and its unsubscribe hold it); React keeps assigning
+    // the latest callback to `current`, which now lands in `inner`.
+    Object.defineProperty(ref, "current", { configurable: true, get: () => run, set: (fn: FrameRef["current"]) => (inner = fn) });
+  };
+  /** Guard every callback registered so far. Called at the top of each frame; does nothing when the list is unchanged. */
+  return (subscribers: { ref: unknown }[]) => {
+    if (subscribers === seen && subscribers.length === seenLength) return;
+    seen = subscribers;
+    seenLength = subscribers.length;
+    for (const sub of subscribers) guard(sub.ref as FrameRef);
+  };
 }
 
 /** Frame-rate cap aligned to the display's refresh (a timer-driven cap judders). */
@@ -154,8 +217,12 @@ function FrameLimiter({ fps }: { fps: number }) {
 }
 
 function FrameDriver() {
-  const { getRt, frame } = useStage();
+  const { getRt, frame, role } = useStage();
+  const get = useThree((s) => s.get);
+  const guardFrames = useMemo(() => makeFrameGuard(role), [role]);
   useFrame(() => {
+    // First callback of the frame (lowest priority number): put the guard on any callback added since.
+    guardFrames(get().internal.subscribers);
     const rt = getRt();
     if (rt) updateFrame(frame, rt, now());
   }, -10);
@@ -246,7 +313,7 @@ function CameraRig() {
 
 /** Renders back layers, the 3D world, front layers and overlays in order. */
 function Compositor({ back, front, fx, children, background, onCapture, look }: { back: ReactNode; front: ReactNode; fx: ReactNode; children: ReactNode; background: string; onCapture?: (d: string) => void; look?: LookSettings }) {
-  const { canvasW, canvasH, frame, role } = useStage();
+  const { canvasW, canvasH, frame, role, getRt } = useStage();
   const post = useMemo(() => new PostFX(), []);
   useEffect(() => () => post.dispose(), [post]);
   const bufSize = useMemo(() => new THREE.Vector2(), []);
@@ -255,9 +322,53 @@ function Compositor({ back, front, fx, children, background, onCapture, look }: 
   const bg = useMemo(() => new THREE.Color(background), [background]);
   const captured = useRef(false);
   const mountedAt = useMemo(() => performance.now(), []);
+  /** Shader warm-ups done: one on the first frame, one a little later for layers that mount late. */
+  const warmed = useRef(0);
+  /** The first warm-up's programs are linked: only then is anything drawn (see below). */
+  const ready = useRef(false);
 
   useFrame(({ gl, scene, camera }) => {
     gl.autoClear = false;
+    // three compiles a material's shader the first time the object is drawn, and skips hidden objects: rain,
+    // a lightning bolt, fog, a title or a cut-out that waits for its cue compiled on the frame the cue fired,
+    // a dropped frame (or several) exactly on the beat, again in every run because each TAKE is a new GL
+    // context. So everything in the scene is compiled once up front, hidden or not, while the TAKE's
+    // transition covers it, against the same targets it will be drawn to.
+    //
+    // And off the main thread: compileAsync hands the programs to the driver (KHR_parallel_shader_compile) and
+    // polls until they are linked. The first draw used to come straight after a plain compile and waited for
+    // every program on the main thread, which is the window's only thread: measured in WebKit, 140-150 ms for
+    // 30 programs at every TAKE (WebKit keeps no compiled programs between contexts; Chromium does, ~45 ms),
+    // over a second on a machine that has never compiled them. For that long every canvas in the window stood
+    // still while its videos played on underneath, so the picture froze and then jumped. Now nothing is drawn
+    // until the programs are ready (the new canvas is clear, so the slot under it shows), and the window keeps
+    // drawing everything else meanwhile. A lost context never reports ready: draw after 2.5 s regardless.
+    if (warmed.current === 0 || (warmed.current === 1 && performance.now() - mountedAt > 1500)) {
+      warmed.current++;
+      const first = warmed.current === 1;
+      try {
+        if (look?.enabled) {
+          gl.getDrawingBufferSize(bufSize);
+          post.setSize(bufSize.x, bufSize.y);
+          gl.setRenderTarget(post.scene);
+        } else gl.setRenderTarget(null);
+        // compileAsync compiles at the call (against the render target set now) and resolves when linked.
+        const jobs = [gl.compileAsync(scenes.back, ortho), gl.compileAsync(scene, camera)];
+        gl.setRenderTarget(null);
+        jobs.push(gl.compileAsync(scenes.front, ortho), gl.compileAsync(scenes.fx, ortho));
+        if (first) void Promise.all(jobs).then(() => (ready.current = true));
+      } catch (e) {
+        console.warn("shader warm-up failed", e);
+        ready.current = true;
+      }
+      if (first) setTimeout(() => (ready.current = true), 2500);
+    }
+    if (!ready.current) return;
+    // A program slot nobody can see (opacity 0, or under an opaque transition video) keeps its last frame.
+    if (role !== "preview") {
+      const rt = getRt();
+      if (rt && unseenSlots.has(rt.key)) return;
+    }
     // The flat layers share the framing with the 3D camera.
     if (ortho.zoom !== frame.frameZoom || ortho.position.x !== (frame.frameX - 0.5) * canvasW || ortho.position.y !== (0.5 - frame.frameY) * canvasH) {
       ortho.zoom = frame.frameZoom;

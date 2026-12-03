@@ -68,7 +68,7 @@ async function oscSend(io: IoSettings, address: string, args: OscWireArg[]) {
 export async function pingStageLight(): Promise<void> {
   const io = settings();
   if (!io?.stagelight?.enabled) return;
-  const { address, args } = stageLightPing(io.osc.enabled ? io.osc.listenPort : null);
+  const { address, args } = stageLightPing(io.osc.enabled ? io.osc.listenPort : null, io.stagelight.code);
   try {
     await oscSend(io, address, args);
     useStageLight.setState({ pingedAt: Date.now(), pingError: null });
@@ -256,7 +256,7 @@ export function startStageLight(logger: Log): () => void {
     const st = useProject.getState();
     if (!st.loaded) return;
     const io = st.project.io;
-    const key = io?.stagelight?.enabled ? `${io.stagelight.host}:${io.stagelight.port}:${io.osc.enabled}:${io.osc.listenPort}` : "";
+    const key = io?.stagelight?.enabled ? `${io.stagelight.host}:${io.stagelight.port}:${io.osc.enabled}:${io.osc.listenPort}:${io.stagelight.code ?? ""}` : "";
     if (key === lastKey) return;
     lastKey = key;
     useStageLight.setState({ hello: null, pingError: null, live: null, error: null, catalogState: "none", catalogAt: 0 });

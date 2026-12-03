@@ -40,6 +40,11 @@ export interface StageLightSettings {
   port: number;
   /** Also send every live TAKE and GO as a named trigger: scene.<code>, cue.<code>.<n>. */
   mirror: boolean;
+  /**
+   * StageLight's optional code (Settings → Other computers there, 4–12 digits). Sent with every ping, so
+   * StageLight lets this computer in (OSC and wall video) until its code changes. Empty = no code.
+   */
+  code?: string;
   /** StageLight's pages, cues, triggers and library cues as last read from it, so cues can be built while it is off. */
   catalog?: StageLightCatalog | null;
 }
@@ -138,8 +143,10 @@ export function stageLightOsc(m: StageLightMessage): { address: string; args: Os
 }
 
 /** Ask StageLight for /stagelight/hello, sent to `replyPort` (LiveStage's OSC listen port) when given. */
-export function stageLightPing(replyPort: number | null): { address: string; args: OscWireArg[] } {
-  return { address: "/stagelight/ping", args: replyPort ? [i(replyPort)] : [] };
+/** `/stagelight/ping [i:replyPort] [s:code]`: StageLight 0.8.1+ reads a text argument as its code; older builds ignore it. */
+export function stageLightPing(replyPort: number | null, code?: string | null): { address: string; args: OscWireArg[] } {
+  const c = code?.trim();
+  return { address: "/stagelight/ping", args: [...(replyPort ? [i(replyPort)] : []), ...(c ? [s(c)] : [])] };
 }
 
 /** `/stagelight/go/cue "Act 1" 4`: strings quoted, as in the I/O monitor and the Test dialog. */

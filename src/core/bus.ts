@@ -28,12 +28,20 @@ export interface OutputStatus {
   sounds?: string[];
   /** Of `sounds`, the ones silent while the live scene is held. */
   heldSounds?: string[];
+  /** Sound files decoded and ready in this window (the warm list: live scene, next scenes, announcements). */
+  soundsReady?: number;
   /** Time spent handing video frames to WebGL in the last second, and how many frames. */
   upload?: { ms: number; count: number };
   /** <video> elements in the window, and how many hold a loaded file (a decoder each). */
   videoElements?: { total: number; warm: number };
+  /** WebCodecs players in the window (render/video), and how many are warm (a decoder each). */
+  codecPlayers?: { total: number; warm: number };
+  /** Files this window plays on the platform player although WebCodecs was chosen, and why (file name -> reason). */
+  codecRefused?: Record<string, string>;
   /** Frames that took over 40 ms in the last second: how long, and what bus message arrived how long before. */
   stalls?: { ms: number; sinceBusMs: number; bus: string }[];
+  /** How long a seek of a playing video takes in this window (ms), learned: playing seeks aim ahead by it. */
+  seekLeadMs?: number;
 }
 
 /** A scene runtime on the wire: its scene travels separately, once per run (keyed by `key`). */
@@ -49,6 +57,8 @@ export type BusMessage =
   | { type: "project"; assets: Asset[]; output: OutputSettings }
   | { type: "program"; program: WireProgram; scenes: Record<string, Scene> }
   | { type: "poses"; program: ActorPoses; from: ActorPoses | null }
+  /** Sound assets the audio host keeps decoded, ready to start on the beat (engine/audio.ts warmSounds). */
+  | { type: "warm"; sounds: string[] }
   | { type: "output-status"; status: OutputStatus }
   | { type: "output-bye" };
 

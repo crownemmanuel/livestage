@@ -78,15 +78,25 @@ if (status.error) {
   ok("get path", typeof width.json === "number", String(width.json));
   ok("bad path explains", !!(await call("get", { path: "project/nope/x" })).error);
   ok("io_log", Array.isArray((await call("io_log", { limit: 5 })).json));
+  ok("playback_log", Array.isArray((await call("playback_log", { limit: 5 })).json?.events));
+  const outDoc = await call("schema", { topic: "output" });
+  ok("schema output shows the video engine", ["auto", "webcodecs", "element"].includes(outDoc.json?.output?.current?.videoEngine ?? "auto") && typeof outDoc.json?.output?.videoEngine === "string", outDoc.error ?? `videoEngine ${outDoc.json?.output?.current?.videoEngine ?? "auto"}`);
+  ok("status reports the video engine", typeof status.json?.output?.videoEngine === "string", `operator WebCodecs players ${JSON.stringify(status.json?.output?.operatorVideo?.players ?? null)}`);
   const tl = await call("timeline", status.json.preview ? {} : { scene: scenes.json?.[0]?.id });
   ok("timeline", Array.isArray(tl.json?.cues) && Array.isArray(tl.json?.tracks), tl.error ?? `${tl.json?.cues?.length} cues, ${tl.json?.tracks?.length} tracks, ${tl.json?.end} s`);
   if (status.json.preview) {
     // Read-only: where the preview's video is, without holding or moving it.
     const tr = await call("transport", { target: "preview", op: "status" });
     ok("transport status (preview)", typeof tr.json?.held === "boolean", tr.error ?? (tr.json?.video ? `${tr.json.video.label} ${tr.json.video.position}/${tr.json.video.duration} s` : "no video"));
+    const dr = await call("drive", { target: "preview" });
+    ok("drive status (preview)", Array.isArray(dr.json?.layers), dr.error ?? `${dr.json?.layers?.length} drive layers, speed ${dr.json?.rate}`);
   }
   const check = await call("asset_check");
   ok("asset_check", Array.isArray(check.json?.assets), JSON.stringify(check.json).slice(0, 200));
+  const assetsDoc = await call("schema", { topic: "assets" });
+  ok("schema assets describes alpha-packed video", typeof assetsDoc.json?.assets?.alphaPacked === "string", assetsDoc.error ?? "");
+  const ws = await call("workspace_get");
+  ok("workspace_get", typeof ws.json?.root === "string" || ws.json?.available === false, ws.error ?? (ws.json?.root ? `${ws.json.root}${ws.json.isDefault ? " (default)" : ""}, ${ws.json.assetsWithRel ?? 0} asset(s) with rel` : "browser session"));
   const mix = await call("mixer");
   ok("mixer (read)", Array.isArray(mix.json?.sources), mix.error ?? `${mix.json?.sources?.length ?? 0} sources playing`);
   // The mixer's levels are the show file's sound levels (project/mix).
@@ -98,6 +108,8 @@ if (status.error) {
     const music = await call("music_at", { scene: firstScene });
     ok("music_at", Array.isArray(music.json?.sounds), music.error ?? `${music.json?.sounds?.length} sound(s) at the top of ${music.json?.scene?.name}, chase ${music.json?.chase ? "on" : "off"}`);
   }
+  const spk = await call("speakers");
+  ok("speakers (read)", !!spk.json?.speakers, spk.error ?? Object.entries(spk.json?.speakers ?? {}).map(([k, v]) => `${k}: ${v ? "set" : "main"}`).join(", "));
   const out = await call("audio_output");
   ok("audio_output (read)", Array.isArray(out.json?.native), out.error ?? `${out.json?.native?.length ?? 0} native, ${out.json?.web?.length ?? 0} web outputs`);
   // Read-only: StageMics reach (sends nothing).
@@ -105,6 +117,8 @@ if (status.error) {
   ok("stagemics_status", !sm.error, sm.error ?? `StageMics ${typeof sm.json === "string" ? sm.json : sm.json?.reach}`);
   const io = await call("schema", { topic: "io" });
   ok("schema io lists StageMics messages", ["sound"].every((t) => io.json?.io?.outgoing?.some((m: { type: string }) => m.type === t)), io.error ?? "");
+  const wv = await call("wall_video");
+  ok("wall_video", typeof wv.json?.on === "boolean", wv.error ?? `wall video ${wv.json?.on ? `${wv.json.state}, ${wv.json.viewers} viewers` : "off"}`);
   const sl = await call("stagelight_status");
   ok("stagelight_status", typeof sl.json?.enabled === "boolean", sl.error ?? `link ${sl.json?.enabled ? `${sl.json.host}:${sl.json.port}, ${sl.json.reach}` : "off"}`);
   const slCat = await call("stagelight_catalog");
@@ -113,6 +127,10 @@ if (status.error) {
   ok("schema io lists StageLight", ioSchema.json?.io?.outgoing?.some((m: { type: string }) => m.type === "stagelight") && Array.isArray(ioSchema.json?.io?.stagelight?.shapes), ioSchema.error ?? "");
   const cloud = await call("cloud_status");
   ok("cloud_status", typeof cloud.json?.configured === "boolean", cloud.error ?? (cloud.json?.configured ? `${cloud.json.project}, signed in: ${cloud.json.signedIn}` : "not set up"));
+  if (cloud.json?.signedIn && cloud.json?.local?.showId && cloud.json?.cloud?.some((c: { showId: string }) => c.showId === cloud.json.local.showId)) {
+    const vers = await call("cloud_versions");
+    ok("cloud_versions", Array.isArray(vers.json?.versions), vers.error ?? `${vers.json?.versions?.length} version(s) kept, newest v${vers.json?.versions?.[0]?.version}`);
+  }
   if (status.json.app.desktop) {
     // Asks GitHub; before the first published release it must still explain itself.
     const upd = await call("update_check");

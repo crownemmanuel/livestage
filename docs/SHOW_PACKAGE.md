@@ -49,13 +49,24 @@ More → Cloud sync: paste the config and press **Save keys**, then sign in with
 - **Sync from cloud** (show computer): reads the cloud's latest version and opens the same review as a package (versions, conflicts, Merge or Replace). Media is downloaded only when missing or different, and every download is checked against its hash.
 - While a scene is live, both buttons stay disabled until you tick "A scene is live on the wall. Sync or push anyway".
 
+### Going back to an earlier version
+
+More → Cloud sync lists the **versions in the cloud** (number, when and where each was made, scenes, media size; the one Sync takes in is marked *current*). **Restore…** on a version opens the review, and **Restore v5** puts this computer's show back to that version:
+
+- It replaces the whole show (there is nothing to merge): changes made since that are not in that version are lost on this computer. Its own settings (output display, MIDI ports) stay, and the sound levels are asked about as always.
+- Media that version used is downloaded again if it is no longer here.
+- The cloud and the other computers do not change yet. **Push this version** then sends the restored show as the next version (restoring v5 while the cloud is at v9 gives v10 with v5's content), and the other computers take it as a plain update on their next Sync. Nothing is rewritten: v9 is still in the list if you change your mind.
+- Restoring the *current* version is the way to throw away this computer's own changes.
+
+**The cloud keeps the newest 10 versions of a show.** After each push, older versions are removed, together with the media that no remaining version (of any show in the bucket) uses. Media a kept version still uses is never removed, so every version in the list restores completely. The first push after updating to this version of the app removes everything older than the newest ten.
+
 ### What is in the bucket
 
 ```
 shows/<showId>/latest.json         the current version (written last, so a half-finished push is never current)
-shows/<showId>/v<n>/show.json      the show, as in a package
+shows/<showId>/v<n>/show.json      the show, as in a package (the newest 10 versions are kept)
 shows/<showId>/v<n>/manifest.json  the package manifest
-media/<sha256>                     each media file once, by content
+media/<sha256>                     each media file once, by content (removed when no kept version uses it)
 ```
 
 Firebase Storage alone holds everything (no Firestore): one service and one set of rules, and no document size limit for large show files. The app talks to the Firebase REST APIs from its native side (`src-tauri/src/cloud.rs`), streaming media between disk and network.
@@ -111,6 +122,16 @@ An asset (`src/core/types.ts`) can carry a portable `file` key (and `macFile` fo
 
 New media that the build computer adds to `public/media/scenes/<Group>/` (for example re-rendered high-quality clips swapped in place) is picked up by the next package automatically, because export reads every asset the show references.
 
+## The workspace (phase 1 of the move off the repo)
+
+Show finals are moving out of the repository into a per-computer **workspace**: `<workspace root>/<show name>/<scene folder>/images|audio|video|other/<file>`. Editable work (Premiere edits, sources, drafts, logs, archive) goes in `<root>/<show name>/edits/`: it is where agents and people work, and it stays on its computer (packages and cloud sync carry finals only). The app never treats `edits` as a scene folder.
+
+- **Root**: a per-computer setting (Settings → Workspace folder, or MCP `workspace_get` / `workspace_set`), default `~/Documents/LiveStage` (`Documents\LiveStage` on Windows). It is kept in `workspace.json` in the app data folder, never in the show file, a package or the repository. Changing it moves nothing.
+- **Show folder**: `<root>/<show name>/`, with a `.show.json` marker holding the show's `lineage.showId`, so a renamed show finds its folder again and two shows never share one. It is created the first time a show has an asset with a `rel`; reading the setting creates nothing but the root.
+- **`rel`** (new asset field, with `macRel` for the HEVC-alpha twin): the file's place inside the show folder. In `resolveAssetUrls` a `rel` whose file exists wins over `file`, the library copy and `url`; if it is missing the asset plays exactly as before. The asset protocol serves the workspace root (added to its scope at start-up and whenever the root changes).
+- **Packages and cloud sync send workspace files**: when an asset's `rel` (or `macRel`) file exists on the sending computer, that file is what is sent (it is what plays there), under the key `workspace/<rel>` in `file` (`macFile`); `portableAssets` takes the map from `workspaceFiles` in `src/core/platform.ts`. The receiving computer stores it at that key in its data folder and plays it from there, unless the same `rel` exists in its own workspace (which then wins, as everywhere). Before this, media that lived only in the workspace (cut-out `.mov` twins, new finals) never left the computer.
+- Still to come: import straight into the workspace, package format 2 and the one-off migration.
+
 ## Versions and conflicts
 
 Every package and every cloud push is a **version**: a number for people ("v7", counted per computer) and a unique id. A version also lists the ids of the versions its content descends from (`ancestry`). The show file remembers in `project.lineage`:
@@ -134,6 +155,8 @@ A scene's hash covers its content (components, cues, camera, look, notes). Its t
 - `cloud_status`: set up or not, the signed-in account, local versions, the cloud's shows and versions.
 - `cloud_push {force?, allowLive?}`: push this show (refused, with the reason, when the cloud is ahead).
 - `cloud_pull {dryRun | choices | resolve, mode?, showId?, allowLive?}`: the same as `package_import`, from the cloud.
+- `cloud_versions {showId?}`: the versions the cloud still has. `cloud_pull {version: 5}` restores one (always a replace; `dryRun` shows what differs); `cloud_push` afterwards makes it current for the other computers.
+- `workspace_get`, `workspace_set {path}`: this computer's workspace root and the current show's folder (see above); `list_assets` shows each asset's `rel`.
 - Keys and sign-in are only entered by the operator in the app.
 
 ## Code
