@@ -37,7 +37,7 @@ Scene, component, cue, group, timer and asset arguments accept ids or names; sce
 | --- | --- |
 | **Look** | |
 | `status` | Overview: mode, selection, the live scene (time, next cue, layers, effects, clips), wall state, preview, output window (each playing video's engine and decoder stats, WebCodecs players, files WebCodecs refused), the video engine setting and the operator's own WebCodecs players, timers, MIDI/OSC, errors, bridge |
-| `list_scenes` | Running order with codes, groups, counts, selected/live flags |
+| `list_scenes` | Running order with codes, groups, counts, selected/live flags, `skip` for scenes skipped in the show |
 | `get_scene` | One scene as stored |
 | `get_runtime` | Playback state of preview or program |
 | `timeline` | A scene as the Build timeline lays it out: cue start times (GO cues at planned holds) and every track's items in scene seconds |
@@ -69,6 +69,8 @@ Scene, component, cue, group, timer and asset arguments accept ids or names; sce
 | `mixer` [LIVE] | Live mixer: list what is sounding on the wall (cue sounds, video with sound) and trim one source's volume, or reset all. The trims are the show's sound levels, saved in the show file (`project/mix`) |
 | `music_at` | The cue sounds that would be playing just before a cue fires (or as a scene is taken) had the show run in sequence, and how far into each file: what the music chase starts on a jump. Shows the chase setting (`project/chaseMusic`), the learned GO timings (`project/cueTimings`) and what the live wall plays now |
 | `audio_output` [LIVE] | List this computer's audio outputs (native CoreAudio devices on the Mac; every Windows playback device through the webview; Dante flagged in both; on Windows `danteNotListed` says when Dante Virtual Soundcard needs switching to WDM mode) and route all of the app's sound to one, or back to the computer default |
+| `fader_controller` [LIVE] | This computer's MIDI fader controller (Donner STARRYCTRL): read or change its setup (ports, pickup, lights, strips = what each fader / knob rides and its Mute / Solo / light controls, buttons = GO, take live, scenes), see each strip now (level, fader position, picked up), learn a control, put back the STARRYCTRL layout, or inject MIDI as if the controller sent it. Per computer, not in the show file |
+| `stream_deck` [LIVE] | This computer's Elgato Stream Deck: read its status and the page shown now as keys (label, state), jump to a page (home, show, sounds, timers) or press a key exactly as on the deck (works without a deck too, on the 15-key layout); turn it off or set the brightness. Show mode and Sounds keys change the live wall and its sound. Per computer, not in the show file |
 | `speakers` [LIVE] | This computer's surround speakers (left, right, back1, back2): which sound card and channel each one is; set them, or play a test burst on one. Sound actions, announcements (`speakers`) and thunder (`thunderSpeakers`) choose among them |
 | `next_transition` | Transition for the next TAKE |
 | `io_send` [LIVE] | Send MIDI / OSC / MSC / Hog 4 (lighting items by name; `master` raises a fader before a GO) or StageMics commands (`{type: "sound", op: "mic", who: "Joseph", live: false}` …; StageMics acts on the dLive). Returns the exact OSC sent for StageMics and StageLight |
@@ -78,7 +80,7 @@ Scene, component, cue, group, timer and asset arguments accept ids or names; sce
 | `ui` | Show/Build/Room mode, selected component, solo (one component, or one sound as `sound:<assetId>`), hidden components; in Room mode `roomView` (which room photo) and `roomShow` (an image or video asset on the wall, or the preview). Room photos are `project.roomViews` (schema topic `room`) |
 | `update_live_scene` [LIVE] | Push edits onto the running live scene |
 | **Build** | |
-| `scene_create`, `scene_update`, `scene_duplicate`, `scene_delete`, `scene_move`, `scene_group` | Scenes and running order |
+| `scene_create`, `scene_update`, `scene_duplicate`, `scene_delete`, `scene_move`, `scene_group` | Scenes and running order; `scene_update {patch: {skip: true}}` skips a scene in the show (like a hidden slide) |
 | `group_update` | Rename, recolour, flow, move or dissolve a group |
 | `component_add`, `component_update`, `component_remove`, `component_arrange` | Components (built from the app's defaults, deep-merged edits). Model components accept complete textured GLB environments as well as individual props; imported textures use hardware-capped anisotropic filtering automatically. |
 | `cue_add`, `cue_update`, `cue_remove`, `cue_move` | Cues, with any actions and fire mode. A StageLight action is `{type: "send", message: {type: "stagelight", op: "goCue", page: "Act 1", cue: "4"}}`; StageLight messages are checked (a trigger needs a name, GO cue a page) and tidied. To edit or remove one action, `get_scene`, change the list and `cue_update` it back |
@@ -88,6 +90,7 @@ Scene, component, cue, group, timer and asset arguments accept ids or names; sce
 | `upsert`, `remove` | Any list by path: camera shots, media markers, clips, timers, announcements, triggers, OSC targets, Hog items, presets (StageLight messages in markers are checked as in `cue_add`) |
 | `patch` | Set / merge / insert / remove anything in the show file in one change; returns the old values |
 | `asset_import`, `asset_remove` | Library media (local file or URL). An imported video is probed and, when the wall would not play it well, re-encoded into the wall format on the way in (`optimise: false` to only report). `alphaPacked: true` imports a file that is already alpha-packed |
+| `asset_plan` | A planned sound: music picked but not downloaded yet (a Suno song: `source`, `ref`, `link`, `duration`). Cues can use it now and the timeline shows it at its length; nothing plays until the file arrives (then set `rel` and remove `planned`). Tagged "planned" in the library and the cue list |
 | `asset_check` | What a video is (codec, size, frame rate, keyframe gap, bit rate, audio) and whether the wall plays it well: problems with severity and whether optimising fixes them; for a transparent video, whether it can be alpha-packed (`canPack`, `pack`); the encoder tools on this machine |
 | `asset_optimise` | Re-encode a library video into the wall format (H.264, fitted to the wall, keyframe every ½ s, fast start); `force` when no problem was found. `pack: true` turns a transparent video (VP9 / VP8 alpha WebM, ProRes 4444) into an alpha-packed one: one H.264 file, colour over matte, that plays on the GPU path on Mac and Windows (`alphaPacked` on the asset, `<name>.packed.mp4` beside the source). The files the asset no longer plays stay on disk and come back in `kept`, to be archived |
 | `asset_reveal` | Open the operator's Finder / Explorer with an asset's file selected (desktop app only) |
@@ -97,7 +100,7 @@ Scene, component, cue, group, timer and asset arguments accept ids or names; sce
 | `package_export` | Write a show package (show file, versioned manifest, every media file) for another computer; desktop app ([SHOW_PACKAGE.md](SHOW_PACKAGE.md)) |
 | `package_import` | Take in a show package: `dryRun` for the plan, per-conflict `choices` (`incoming`, `local`, `media`, `both`) or `resolve`; the `mix` conflict (sound levels set here that differ from the package's) needs a choice in replace mode too; refuses while live unless `allowLive` |
 | `cloud_status` | Cloud sync (Firebase): set up, account, local and cloud versions |
-| `cloud_push` [LIVE] | Push this show as the next cloud version (refused when the cloud is ahead, unless `force`); the cloud keeps the newest 10 versions |
+| `cloud_push` [LIVE] | Push this show as the next cloud version (refused when the cloud is ahead, unless `force`); the cloud keeps the newest 30 versions |
 | `cloud_pull` | Take in the cloud's latest version, like `package_import`; with `version`, restore an older one (replaces the show) |
 | `cloud_versions` | The versions the cloud still has, to restore from |
 | `update_check` | This app's version and whether a newer release is published on GitHub, with its notes ([RELEASES.md](RELEASES.md)) |

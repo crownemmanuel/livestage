@@ -11,6 +11,7 @@ import { liveAudioSources, type MixSource } from "@/engine/mixer";
 import { useShow } from "@/store/show";
 import { useProject } from "@/store/project";
 import { InfoTip } from "../kit";
+import { ControllerViewButton } from "../io/ControllerView";
 
 /** Icon, colour and label for each kind of source: cue sounds by what they are, video sound in amber. */
 const LOOKS: Record<string, { icon: typeof Music; color: string; label: string }> = {
@@ -61,10 +62,11 @@ export function MixerPanel() {
           Every sound on the live wall right now: music (violet), voice (blue), ambience (green), effects (orange) and video with its sound on (amber). The speakers it plays on are chosen under Settings → Audio output. Each fader trims that source on the speakers (100% = as designed). The levels are saved in the show file, so they stay through takes and reloads,
           come back the next time the same sound or video plays, and travel with show packages and cloud sync (taking in a version whose levels differ from the ones set here asks which to keep).
         </InfoTip>
+        <ControllerViewButton className="ml-auto" />
         <Button
           variant="ghost"
           size="sm"
-          className={cn("ml-auto h-6 gap-1 px-1.5 text-[12px]", chase ? "text-violet-400" : "text-muted-foreground")}
+          className={cn("h-6 gap-1 px-1.5 text-[12px]", chase ? "text-violet-400" : "text-muted-foreground")}
           title={
             chase
               ? "Chase music on jumps is on: firing a cue out of order or taking a scene out of running order starts the music that would be playing there, at the second it would have reached. Click to turn off."

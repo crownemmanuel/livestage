@@ -180,7 +180,7 @@ export function AssetLibrary() {
             <li key={a.id} draggable onDragStart={(e) => startAssetDrag(e, a)} title="Drag onto a component or a media field" className="group flex cursor-grab items-center gap-2 rounded px-1.5 py-1 text-[12px] hover:bg-accent/50 active:cursor-grabbing">
               <AssetThumb asset={a} className="h-7 w-12" />
               <span className="min-w-0 flex-1 truncate" title={a.path ?? a.name}>
-                {a.name}
+                {a.name} {a.planned && !a.url && <PlannedTag planned={a.planned} />}
               </span>
               {a.ephemeral && <span className="text-[9.5px] text-armed" title="Imported in the browser: available until reload">session</span>}
               <MediaBadge asset={a} />
@@ -325,7 +325,7 @@ export function AssetBrowser({ open, onOpenChange, pick }: { open: boolean; onOp
                     <Icon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
                     <div className="min-w-0 flex-1">
                       <div className="line-clamp-2 text-[12px] font-medium leading-snug" title={a.path ?? a.name}>
-                        {a.name}
+                        {a.name} {a.planned && !a.url && <PlannedTag planned={a.planned} />}
                       </div>
                       <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-muted-foreground">
                         <span className={isUsed ? "text-preview" : ""}>{isUsed ? "in the show" : "not used"}</span>
@@ -355,6 +355,16 @@ export function AssetBrowser({ open, onOpenChange, pick }: { open: boolean; onOp
 }
 
 /** A media field: shows the chosen asset's thumbnail and name; click opens the library to choose. */
+/** A planned asset (picked, not downloaded yet): nothing plays until its file arrives. */
+function PlannedTag({ planned }: { planned: NonNullable<Asset["planned"]> }) {
+  const tip = ["Planned, not downloaded yet: nothing plays until the file arrives.", planned.note, planned.link].filter(Boolean).join("\n");
+  return (
+    <span title={tip} className="ml-1 shrink-0 rounded bg-amber-500/20 px-1 py-px text-[9.5px] font-semibold uppercase tracking-wide text-amber-300">
+      planned
+    </span>
+  );
+}
+
 export function AssetPickerButton({ types, value, onChange, placeholder = "Choose media…", className, title }: { types: AssetType[]; value: string | null; onChange: (id: string | null) => void; placeholder?: string; className?: string; title?: string }) {
   const asset = useProject((s) => (value ? s.project.assets.find((a) => a.id === value) : undefined));
   const [open, setOpen] = useState(false);
@@ -368,6 +378,7 @@ export function AssetPickerButton({ types, value, onChange, placeholder = "Choos
         <button type="button" onClick={() => setOpen(true)} className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-l-md px-1.5 text-left hover:bg-accent/40">
           {asset ? <AssetThumb asset={asset} className="h-6 w-10" /> : <span className="grid h-6 w-10 place-items-center rounded bg-black/40 text-muted-foreground">{types.length === 1 ? (() => { const I = TYPE_ICON[types[0]]; return <I className="size-3.5" />; })() : <Film className="size-3.5" />}</span>}
           <span className={cn("min-w-0 flex-1 truncate", !asset && "text-muted-foreground")}>{asset ? asset.name : value ? "missing asset" : placeholder}</span>
+          {asset?.planned && !asset.url && <PlannedTag planned={asset.planned} />}
           <ChevronDown className="size-3.5 shrink-0 opacity-60" />
         </button>
         {asset && <RevealButton asset={asset} className="mr-0.5" />}

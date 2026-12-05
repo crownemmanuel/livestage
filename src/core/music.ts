@@ -262,8 +262,10 @@ export function nominalMusic(project: Pick<Project, "scenes" | "cueTimings">, sc
   let n = 0;
   for (let i = 0; i < scenes.length; i++) {
     const scene = scenes[i];
-    const tl = sceneTimeline(scene, project.cueTimings?.[scene.id]);
     const isTarget = scene.id === sceneId;
+    // A skipped scene is not part of the run (unless it is the one asked about).
+    if (scene.skip && !isTarget) continue;
+    const tl = sceneTimeline(scene, project.cueTimings?.[scene.id]);
     const cut = isTarget ? (cueIndex === null ? 0 : (tl.cueAt[Math.max(0, Math.min(cueIndex, tl.cueAt.length - 1))] ?? 0)) : tl.end;
     scene.cues.forEach((cue, ci) => {
       if (isTarget && (cueIndex === null || ci >= cueIndex)) return;
@@ -294,7 +296,7 @@ export function nominalMusic(project: Pick<Project, "scenes" | "cueTimings">, sc
     }
     // The next scene takes the wall: what keeps playing carries on, the rest fades out.
     const Te = T + tl.end;
-    const next = scenes[i + 1];
+    const next = scenes.slice(i + 1).find((s) => !s.skip || s.id === sceneId);
     if (next) {
       const at = Te * 1000;
       const sorted = byTime();

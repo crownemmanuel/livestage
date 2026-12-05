@@ -11,13 +11,15 @@ import { applyCommand, createPoses, createRuntime, mediaElapsed, type Command } 
 import { stepActors, type ActorInput } from "@/core/sim";
 import { steadyInterval } from "@/core/steadyTimer";
 import type { Cue, CueAction, IoAction, MediaMarker, MediaSettings, Scene, SceneRuntime, TimerOp, TransitionSpec } from "@/core/types";
-import { flowNext, sceneCodes } from "@/core/groups";
+import { flowNext, nextPlayable, playable, sceneCodes } from "@/core/groups";
 import { carriedSounds } from "@/core/music";
 import { create } from "zustand";
 import { cueStarts, layoutScene } from "./timeline";
 import { useProject } from "@/store/project";
 import { useShow, type Target } from "@/store/show";
 import { ioLog, sendMessage, setIoActionHandler, startIo } from "./io";
+import { startSurface } from "./surface";
+import { startStreamDeck } from "./streamdeck";
 import { isSoundMicMessage, micMoveVerdict, type MicMove } from "@/core/soundControl";
 // transport.ts imports this module too; only functions cross, at run time, so the cycle is safe.
 import { knownDuration, probeDurations } from "./transport";
@@ -121,12 +123,11 @@ export async function takeScene(sceneId: string, override?: TransitionSpec | nul
     const wasLive = live?.id ?? null;
     // The story goes on (carried music plays on) when the next scene in the running order is taken, or one
     // the live scene's own cues take; a retake or a jump is a fresh start.
-    const scenes = useProject.getState().project.scenes;
-    const order = scenes.findIndex((s) => s.id === wasLive);
+    const order = useProject.getState().project;
     const continues =
       !!live &&
       live.id !== scene.id &&
-      (scenes[order + 1]?.id === scene.id || live.cues.some((c) => c.actions.some((a) => a.type === "takeScene" && a.sceneId === scene.id)));
+      (nextPlayable(order, live.id)?.id === scene.id || live.cues.some((c) => c.actions.some((a) => a.type === "takeScene" && playable(order, a.sceneId)?.id === scene.id)));
     const rt = show.program.runtime;
     // A run that went in sequence teaches when its scene hands over (for scenes that end on a GO or a TAKE).
     if (continues && rt && !jumpedRuns.has(rt.key)) useProject.getState().setCueTiming(rt.scene.id, "@end", sceneNow(rt) / 1000);
@@ -148,12 +149,12 @@ export function sceneForPreview(sceneId: string): Scene | null {
   return useProject.getState().project.scenes.find((s) => s.id === sceneId) ?? null;
 }
 
-/** The scene after the live one (by running order). */
+/** The scene after the live one (by running order, skipped scenes passed over). */
 export function nextSceneId(): string | null {
-  const scenes = useProject.getState().project.scenes;
+  const p = useProject.getState().project;
   const live = useShow.getState().program.runtime?.scene.id;
-  const i = scenes.findIndex((s) => s.id === live);
-  return scenes[i + 1]?.id ?? (i < 0 ? scenes[0]?.id ?? null : null);
+  const i = p.scenes.findIndex((s) => s.id === live);
+  return (i < 0 ? p.scenes.find((s) => !s.skip) : nextPlayable(p, p.scenes[i].id))?.id ?? null;
 }
 
 // ---------------------------------------------------------------- cues
@@ -223,8 +224,11 @@ function execAction(target: Target, a: CueAction) {
     return;
   }
   if (a.type === "takeScene") {
-    if (target === "program") void takeScene(a.sceneId, a.transition);
-    else previewTake(a.sceneId);
+    // A skipped scene hands on to the next one that is not skipped.
+    const to = playable(useProject.getState().project, a.sceneId)?.id;
+    if (!to) return;
+    if (target === "program") void takeScene(to, a.transition);
+    else previewTake(to);
     return;
   }
   if (a.type === "send") {
@@ -583,8 +587,7 @@ function pollRun(rt: SceneRuntime, wall: number) {
   }
   // The scene ran out without taking another: the next one in running order (the end of the show stops the run).
   if (t >= runPlan.end + 0.5) {
-    const scenes = useProject.getState().project.scenes;
-    const next = scenes[scenes.findIndex((x) => x.id === rt.scene.id) + 1];
+    const next = nextPlayable(useProject.getState().project, rt.scene.id);
     runPlan = null;
     runLoading = null;
     if (next) previewTake(next.id);
@@ -705,6 +708,11 @@ function runIoAction(a: IoAction, source: string) {
     case "take":
       if (!show.program.transition) void takeScene(a.sceneId);
       break;
+    case "takeSelected": {
+      const id = proj.selectedSceneId;
+      if (id && !show.program.transition) void takeScene(id);
+      break;
+    }
     case "takeNext": {
       const id = nextSceneId();
       if (id && !show.program.transition) void takeScene(id);
@@ -759,6 +767,8 @@ export function describeIoAction(a: IoAction): string {
       return `Take ${name(a.sceneId)}`;
     case "takeNext":
       return "Take the next scene";
+    case "takeSelected":
+      return "Take live (the scene in preview)";
     case "fireCue":
       return `Fire cue ${a.index + 1} of ${name(a.sceneId)}`;
     case "blackout":
@@ -1055,8 +1065,8 @@ function soundsToWarm(): string[] {
     addScene(live.scene);
     // What is sounding now, music carried in from earlier scenes included.
     for (const ev of live.sounds ?? []) if (ev.assetId) ids.add(ev.assetId);
-    addScene(scenes[scenes.findIndex((s) => s.id === live.scene.id) + 1]);
-    for (const c of live.scene.cues) for (const a of c.actions) if (a.type === "takeScene") addScene(scenes.find((s) => s.id === a.sceneId));
+    addScene(nextPlayable({ scenes }, live.scene.id) ?? undefined);
+    for (const c of live.scene.cues) for (const a of c.actions) if (a.type === "takeScene") addScene(playable({ scenes }, a.sceneId) ?? undefined);
   } else addScene(scenes[0]);
   addScene(scenes.find((s) => s.id === selectedSceneId));
   for (const a of project.announcements ?? []) if (a.assetId) ids.add(a.assetId);
@@ -1350,6 +1360,8 @@ export function startOperatorServices(): () => void {
   cleanups.push(startLiveStatePersistence());
   setIoActionHandler(runIoAction);
   cleanups.push(startIo());
+  cleanups.push(startSurface());
+  cleanups.push(startStreamDeck());
 
   return () => {
     void flushLiveState();

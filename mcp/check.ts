@@ -108,6 +108,10 @@ if (status.error) {
     const music = await call("music_at", { scene: firstScene });
     ok("music_at", Array.isArray(music.json?.sounds), music.error ?? `${music.json?.sounds?.length} sound(s) at the top of ${music.json?.scene?.name}, chase ${music.json?.chase ? "on" : "off"}`);
   }
+  const fc = await call("fader_controller");
+  ok("fader_controller (read)", Array.isArray(fc.json?.settings?.strips) && Array.isArray(fc.json?.view), fc.error ?? `${fc.json?.settings?.enabled ? fc.json.status : "off"}, ${fc.json?.settings?.strips?.length ?? 0} strips`);
+  const sd = await call("stream_deck");
+  ok("stream_deck (read)", Array.isArray(sd.json?.keys) && !!sd.json?.layout, sd.error ?? `${sd.json?.status}${sd.json?.device ? ` (${sd.json.device.model})` : ""}, page ${sd.json?.page}, ${sd.json?.keys?.length ?? 0} keys`);
   const spk = await call("speakers");
   ok("speakers (read)", !!spk.json?.speakers, spk.error ?? Object.entries(spk.json?.speakers ?? {}).map(([k, v]) => `${k}: ${v ? "set" : "main"}`).join(", "));
   const out = await call("audio_output");

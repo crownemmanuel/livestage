@@ -5,6 +5,7 @@ mod fonts;
 mod io;
 mod media;
 mod package;
+mod streamdeck;
 mod workspace;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -113,6 +114,8 @@ async fn ensure_output_window(app: tauri::AppHandle, x: f64, y: f64, width: f64,
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Before anything opens MIDI: keeps the port list current when a controller is plugged in later.
+    io::start_midi_notifications();
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
     let builder = builder.menu(app_menu).on_menu_event(|app, event| {
@@ -128,6 +131,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(audio::plugin())
         .manage(io::IoState::default())
+        .manage(streamdeck::StreamDeckState::default())
         .manage(dlive::DliveState::default())
         .manage(package::HashCache::default())
         .invoke_handler(tauri::generate_handler![
@@ -135,6 +139,11 @@ pub fn run() {
             io::midi_ports,
             io::midi_open,
             io::midi_send,
+            io::midi_surface_open,
+            io::midi_surface_send,
+            streamdeck::streamdeck_watch,
+            streamdeck::streamdeck_image,
+            streamdeck::streamdeck_brightness,
             io::osc_listen,
             io::osc_send,
             dlive::dlive_connect,
@@ -206,6 +215,7 @@ pub fn run() {
             // Give the Mac back the sound output it had before the show routed it.
             tauri::RunEvent::Exit => {
                 media::kill_encoders();
+                streamdeck::shutdown(app);
                 let _ = audio::restore_default_output();
             }
             _ => {}

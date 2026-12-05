@@ -730,7 +730,10 @@ export function describeAction(a: import("@/core/types").CueAction): string {
     case "clock":
       return `${a.op === "pause" ? "freeze" : a.op === "resume" ? "resume" : "freeze/resume"}${d}`;
     case "sound":
-      return `sound${a.speakers?.length ? ` on ${a.speakers.map(speakerLabel).join(" + ")}` : ""}${d}`;
+    {
+      const planned = a.assetId ? useProject.getState().project.assets.find((x) => x.id === a.assetId && x.planned && !x.url) : undefined;
+      return `${planned ? "sound (planned, not downloaded)" : "sound"}${a.speakers?.length ? ` on ${a.speakers.map(speakerLabel).join(" + ")}` : ""}${d}`;
+    }
     case "audio.fade":
       return `fade out ${a.which === "all" ? "all audio" : `${a.which.length} sound${a.which.length === 1 ? "" : "s"}`} (${a.fade}s)${d}`;
     case "send":

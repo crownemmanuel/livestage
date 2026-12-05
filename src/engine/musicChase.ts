@@ -19,7 +19,7 @@ export const chaseMusicOn = () => useProject.getState().project.chaseMusic !== f
 /** Length (s) of a sound file, when known. */
 export function soundDuration(assetId: string): number | undefined {
   const a = useProject.getState().project.assets.find((x) => x.id === assetId);
-  return a?.probe?.duration_s || knownDuration(assetId);
+  return a?.probe?.duration_s || knownDuration(assetId) || a?.planned?.duration;
 }
 
 /** Learn the lengths of the show's cue sounds (once each), waiting at most `waitMs`. */

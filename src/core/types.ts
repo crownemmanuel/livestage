@@ -62,6 +62,25 @@ export interface Asset {
   optimised?: { from: string; at: number; source?: import("./mediaCheck").MediaProbe };
   /** Audio only: what kind of sound it is, for its icon and colour on the live mixer. Unset: guessed from the name. */
   audioRole?: AudioRole;
+  /**
+   * Media picked but not here yet (a generated song not downloaded). The asset has no file (`url` ""): cues
+   * may use it and the timeline shows it at `duration`, but nothing plays until the file arrives. Bringing the
+   * file in (setting `rel` or importing over it) and removing `planned` makes it an ordinary asset.
+   */
+  planned?: PlannedMedia;
+}
+
+export interface PlannedMedia {
+  /** Where it comes from, e.g. "suno". */
+  source: string;
+  /** The source's own id (a Suno song id), to download it later. */
+  ref?: string;
+  /** A page to hear it before it is downloaded. */
+  link?: string;
+  /** Expected length in seconds, for the timeline and the music chase. */
+  duration?: number;
+  /** One line for the operator: what it is for. */
+  note?: string;
 }
 
 export type AudioRole = "music" | "voice" | "ambience" | "sfx";
@@ -719,6 +738,16 @@ export interface Scene {
   number: number;
   /** Group this scene belongs to; grouped scenes sit next to each other in `Project.scenes`. */
   groupId?: string | null;
+  /**
+   * Skipped in the show (like a hidden slide): GO, take-next, a group's flow, the show run and any take-scene
+   * action aimed at it go on to the next scene that is not skipped. It can still be taken by hand.
+   */
+  skip?: boolean;
+  /**
+   * Pre-show (a black or holding scene taken before the show starts): at the very top of the running
+   * order, outside any group, it is numbered 0 and the scenes after it keep their codes.
+   */
+  preshow?: boolean;
   name: string;
   notes: string;
   /** Planned duration in seconds (informational). */
@@ -935,6 +964,8 @@ export type IoAction =
   | { type: "back" }
   | { type: "take"; sceneId: string }
   | { type: "takeNext" }
+  /** TAKE the scene in preview (the selected one), like the Take live button. */
+  | { type: "takeSelected" }
   | { type: "fireCue"; sceneId: string; index: number }
   | { type: "blackout"; on: boolean | "toggle" }
   | { type: "standby"; on: boolean | "toggle" }

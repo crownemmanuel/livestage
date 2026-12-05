@@ -504,7 +504,8 @@ export function startProgramAudio(isHost: () => boolean): () => void {
       // Fades others as it starts (a chase's stop has no file and only does this); one from before has done so.
       if (!late && !ev.chase) fadeOthersFor(ev, audio().currentTime + Math.max(0, (wallAt - now()) / 1000), rt.key);
       const asset = ev.assetId ? s.assets.find((a) => a.id === ev.assetId) : undefined;
-      if (!asset) continue;
+      // A planned sound (not downloaded yet) has no file: its fades still happen, nothing plays.
+      if (!asset || !asset.url) continue;
       if (!late && !ev.chase) {
         void playCueSound(asset.id, asset.url, ev, rt.key, wallAt).catch((e) => console.warn("sound failed", e));
         continue;

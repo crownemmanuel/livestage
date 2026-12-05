@@ -33,6 +33,8 @@ import * as drive from "@/engine/drive";
 import { assetProblems, checkAsset, ingestAssets, mediaTools, optimiseAsset } from "@/engine/media";
 import { describeProbe, packAdvice } from "@/core/mediaCheck";
 import { audioRoleOf, liveAudioSources } from "@/engine/mixer";
+import { DECK_PAGES, deckKeys, pressDeckKey, setStreamDeckSettings, streamDeckView, useStreamDeck, type DeckPage } from "@/engine/streamdeck";
+import { defaultSurfaceButtons, defaultSurfaceStrips, getSurfaceSettings, injectSurface, learnSurfaceControl, normalizeControl, normalizeTarget, setSurfaceSettings, surfaceView, useSurface, type SurfaceSlot } from "@/engine/surface";
 import { filePos, lifePlaying, soundLives } from "@/core/music";
 import { chaseMusicOn, musicAt, soundDuration } from "@/engine/musicChase";
 import { DANTE_WDM_STEPS, danteAsioOnly, getAudioRoute, nativeOutputs, setAudioRoute, webDefaultName, webOutputs, webOutputsHidden, type AudioRoute } from "@/engine/audioOutput";
@@ -262,7 +264,8 @@ function exampleMessage(t: IoMessage["type"]): IoMessage {
 }
 
 /** Where an asset plays from on this computer, for list_assets. */
-function playsFrom(x: Asset): "workspace" | "library" | "bundled" | "url" {
+function playsFrom(x: Asset): "workspace" | "library" | "bundled" | "url" | "planned" {
+  if (x.planned && !x.url) return "planned";
   if (x.rel && x.path && !/[\\/]assets[\\/]/.test(x.path) && !x.url.startsWith("/media/")) return "workspace";
   if (x.url.startsWith("/media/")) return "bundled";
   if (x.path || x.file) return "library";
@@ -318,7 +321,9 @@ function schemaDoc(topic: string) {
   }
   if (topic === "assets" || topic === "all") {
     out.assets = {
-      fields: "id, name, type (image|video|model|audio), url, file (portable key under the app data folder), rel, macRel, hasAlpha, alphaPacked, macUrl/macFile (HEVC-alpha twin), builtIn, audioRole",
+      fields: "id, name, type (image|video|model|audio), url, file (portable key under the app data folder), rel, macRel, hasAlpha, alphaPacked, macUrl/macFile (HEVC-alpha twin), builtIn, audioRole, planned",
+      planned:
+        "Media picked but not downloaded yet: planned = {source (\"suno\"), ref (the source's id), link (page to hear it), duration (s), note}, url \"\". Create one with asset_plan; sound cues may use it now (the timeline shows it at duration, nothing plays). When the file arrives: copy it into the show folder, patch project/assets/<id>/rel to it and remove project/assets/<id>/planned; the cues keep working.",
       alphaPacked:
         "A transparent video as one ordinary H.264 file at twice the picture's height: the colour (premultiplied by the matte) in the top half, the matte (alpha as greyscale) in the bottom half. The shader puts them together, so it plays on the GPU path on Mac and Windows from one file (no HEVC-alpha / VP9 twins, no per-frame CPU copy). Make one with asset_optimise { pack: true } from a VP9 / VP8 alpha WebM or ProRes 4444 source; import one made elsewhere with asset_import { alphaPacked: true }. hasAlpha stays true.",
       rel: "Place in the workspace: <scene folder>/<images|audio|video|other>/<file>, relative to <workspace root>/<show>/ (workspace_get shows both). When that file exists on this computer it is played instead of file/url; otherwise the asset plays as before. Set with patch project/assets/<id>/rel. Nothing moves files into the workspace yet.",
@@ -343,6 +348,15 @@ function schemaDoc(topic: string) {
     out.io = {
       outgoing: (["hog", "stagelight", "sound", "osc", "msc", "midi.note", "midi.cc", "midi.pc"] as IoMessage["type"][]).map((t) => exampleMessage(t)),
       hogNote: "hog.item is a lighting-library item id (io_send also accepts its name); number/kind are the fallback. Playback numbers are strings.",
+      faderController: {
+        note: "Per-computer MIDI fader controller that rides the live mixer (not show data): read and change it with fader_controller, not patch. Default = the STARRYCTRL (Mackie Control) layout below.",
+        targets: [{ type: "group", groups: ["music"] }, { type: "group", groups: ["voice", "video"] }, { type: "master" }, { type: "slot", index: 0 }, { type: "source", key: "sound:<assetId>" }],
+        groups: ["music", "voice", "ambience", "sfx", "other", "video"],
+        controls: [{ type: "pitchbend", channel: 0 }, { type: "cc", channel: 0, cc: 16, mode: "relative" }, { type: "note", channel: 0, note: 16 }],
+        defaultStrips: defaultSurfaceStrips(),
+        defaultButtons: defaultSurfaceButtons(),
+        buttonActions: "A trigger action (see triggerActions): go, back, takeSelected (take live the scene in preview), takeNext, selectNext, selectPrev, blackout/standby {on: \"toggle\"}, freeze {op: \"toggle\"}, take/select {sceneId}, fireCue {sceneId, index}.",
+      },
       sound: {
         note: "StageMics (OSC to io.sound host:port, 1451; switched on with io.sound.enabled). sceneId null = the LiveStage scene the cue or marker belongs to. who = mic number or character name. A time marker that sends mic/fx makes LiveStage send restore once if that media then stops, restarts or is scrubbed before its end.",
         shapes: [
@@ -387,7 +401,7 @@ function schemaDoc(topic: string) {
         mirror: 'io.stagelight.mirror: every live TAKE also sends trigger "scene.<code>", every GO "cue.<code>.<n>" (code as in list_scenes).',
       },
       incoming: [{ kind: "osc", address: "/sls/go", args: [] }, { kind: "midi", bytes: [144, 60, 127] }],
-      triggerActions: ["go", "back", "take {sceneId}", "takeNext", "fireCue {sceneId, index}", "blackout {on: true|false|\"toggle\"}", "standby {on}", "freeze {op}", "select {sceneId}", "selectNext", "selectPrev"],
+      triggerActions: ["go", "back", "take {sceneId}", "takeNext", "takeSelected", "fireCue {sceneId, index}", "blackout {on: true|false|\"toggle\"}", "standby {on}", "freeze {op}", "select {sceneId}", "selectNext", "selectPrev"],
       oscTargets: p.io?.osc.targets ?? [],
       hogItems: p.io?.hogItems ?? [],
     };
@@ -550,6 +564,8 @@ export const handlers: Record<AgentCommand, Handler> = {
         available: io.available,
         soundApp: soundAppStatus(),
         stagelight: p.project.io?.stagelight?.enabled ? stageLightReach() : "off",
+        faderController: getSurfaceSettings().enabled ? useSurface.getState().status : "off",
+        streamDeck: useStreamDeck.getState().status,
       },
       nextTransition: s.nextTransition,
       recentErrors: getErrors().slice(-5).map((e) => e.text),
@@ -567,6 +583,8 @@ export const handlers: Record<AgentCommand, Handler> = {
       code: codes.get(s.id),
       id: s.id,
       name: s.name,
+      ...(s.skip ? { skip: true } : {}),
+      ...(s.preshow ? { preshow: true } : {}),
       environment: s.environment,
       components: s.components.length,
       cues: s.cues.length,
@@ -610,6 +628,22 @@ export const handlers: Record<AgentCommand, Handler> = {
     return runtimeSummary(a.target, rtFor(a.target)!);
   },
 
+  asset_plan(a) {
+    const name = String(a.name ?? "").trim();
+    if (!name) throw new Error("name is required");
+    const source = String(a.source ?? "").trim();
+    if (!source) throw new Error("source is required (e.g. \"suno\")");
+    const planned: NonNullable<Asset["planned"]> = { source };
+    if (a.ref) planned.ref = String(a.ref);
+    if (a.link) planned.link = String(a.link);
+    if (typeof a.duration === "number" && a.duration > 0) planned.duration = a.duration;
+    if (a.note) planned.note = String(a.note);
+    const asset: Asset = { id: uid("asset"), name, type: "audio", url: "", planned };
+    if (a.audioRole) asset.audioRole = a.audioRole;
+    P().addAssets([asset]);
+    return { id: asset.id, name, planned };
+  },
+
   list_assets(a) {
     const q = a.query ? String(a.query).toLowerCase() : null;
     return P()
@@ -626,6 +660,7 @@ export const handlers: Record<AgentCommand, Handler> = {
           rel: x.rel,
           playsFrom: playsFrom(x),
           audioRole: x.type === "audio" ? (audioRoleOf(x) ?? undefined) : undefined,
+          planned: x.planned,
           builtIn: x.builtIn || undefined,
           ephemeral: x.ephemeral || undefined,
           format: x.probe ? describeProbe(x.probe) : undefined,
@@ -972,6 +1007,97 @@ export const handlers: Record<AgentCommand, Handler> = {
       S().setMix(key, clamp(a.volume, 0, 1));
     }
     return { sources: liveAudioSources().map((x) => ({ ...x, level: round(x.level, 2) })), trims: S().program.mix ?? {} };
+  },
+
+  fader_controller(a) {
+    const cur = getSurfaceSettings();
+    let next = structuredClone(cur);
+    if (a.reset) {
+      next.strips = defaultSurfaceStrips();
+      next.buttons = defaultSurfaceButtons();
+      next.goLight = { type: "note", channel: 0, note: 0 };
+    }
+    if (a.set !== undefined) {
+      if (!isObj(a.set)) throw new Error("set must be an object: {enabled?, input?, output?, pickup?, feedback?, strips?}.");
+      const known = ["enabled", "input", "output", "pickup", "feedback", "strips", "buttons", "goLight"];
+      const bad = Object.keys(a.set).filter((k) => !known.includes(k));
+      if (bad.length) throw new Error(`Unknown setup field(s) ${bad.join(", ")}: use ${known.join(", ")}.`);
+      next = { ...next, ...a.set };
+    }
+    if (a.strip !== undefined || a.stripSet !== undefined) {
+      if (a.strip === undefined || !isObj(a.stripSet)) throw new Error("Pass strip (id or 1-based position) and stripSet {label?, target?, level?, mute?, solo?} together.");
+      const ref = String(a.strip);
+      const i = next.strips.findIndex((x) => x.id === ref);
+      const idx = i >= 0 ? i : /^\d+$/.test(ref) ? Number(ref) - 1 : -1;
+      const strip = next.strips[idx];
+      if (!strip) throw new Error(`No strip "${a.strip}". Strips: ${next.strips.map((x, n) => `${n + 1} ${x.id}`).join(", ")}.`);
+      for (const [k, v] of Object.entries(a.stripSet)) {
+        if (k === "target") strip.target = normalizeTarget(v);
+        else if (k === "level" || k === "mute" || k === "solo" || k === "active") strip[k] = normalizeControl(v);
+        else if (k === "label") strip.label = typeof v === "string" && v.trim() ? v.trim() : undefined;
+        else throw new Error(`Unknown strip field "${k}": label, target, level, mute, solo or active.`);
+      }
+    }
+    if (a.reset || a.set !== undefined || a.stripSet !== undefined) setSurfaceSettings(next);
+    if (a.learn !== undefined) {
+      if (a.learn === null) learnSurfaceControl(null);
+      else {
+        if (!isObj(a.learn)) throw new Error('learn: {strip, slot: "level"|"mute"|"solo"} or null.');
+        const ref = String(a.learn.strip);
+        const strips = getSurfaceSettings().strips;
+        const strip = strips.find((x) => x.id === ref) ?? (/^\d+$/.test(ref) ? strips[Number(ref) - 1] : undefined);
+        const button = getSurfaceSettings().buttons.find((x) => x.id === ref);
+        if (!strip && button) learnSurfaceControl(button.id, "button");
+        else if (!strip) throw new Error(`No strip or button "${a.learn.strip}".`);
+        else {
+        const slot = (a.learn.slot ?? "level") as SurfaceSlot;
+        if (!["level", "mute", "solo", "active"].includes(slot)) throw new Error('slot: "level", "mute", "solo" or "active".');
+        learnSurfaceControl(strip.id, slot);
+        }
+      }
+    }
+    if (a.inject !== undefined) {
+      if (!Array.isArray(a.inject) || !a.inject.length || a.inject.some((b: unknown) => !Number.isInteger(b) || (b as number) < 0 || (b as number) > 255)) throw new Error("inject: an array of MIDI bytes 0..255.");
+      if (!getSurfaceSettings().enabled) throw new Error("The fader controller is off: set {enabled: true} first.");
+      injectSurface(a.inject);
+    }
+    const st = useSurface.getState();
+    const io = useIo.getState();
+    return {
+      settings: getSurfaceSettings(),
+      status: st.status,
+      error: st.error,
+      learning: st.learning,
+      lastIn: st.lastIn,
+      ports: { inputs: io.midiInputs, outputs: io.midiOutputs },
+      view: surfaceView(),
+    };
+  },
+
+  stream_deck(a) {
+    if (a.set !== undefined) {
+      if (!isObj(a.set)) throw new Error("set must be an object: {enabled?, brightness?}.");
+      const bad = Object.keys(a.set).filter((k) => k !== "enabled" && k !== "brightness");
+      if (bad.length) throw new Error(`Unknown setup field(s) ${bad.join(", ")}: use enabled, brightness.`);
+      setStreamDeckSettings({ enabled: typeof a.set.enabled === "boolean" ? a.set.enabled : undefined, brightness: typeof a.set.brightness === "number" ? a.set.brightness : undefined });
+    }
+    if (a.page !== undefined) {
+      if (!DECK_PAGES.includes(a.page)) throw new Error(`page: ${DECK_PAGES.join(", ")}.`);
+      useStreamDeck.setState({ page: a.page as DeckPage, offset: Math.max(0, Math.round(Number(a.offset) || 0)) });
+    }
+    let pressed: string | undefined;
+    if (a.press !== undefined) {
+      const keys = deckKeys();
+      let k = typeof a.press === "number" ? a.press : -1;
+      if (typeof a.press === "string") {
+        const want = a.press.trim().toLowerCase();
+        k = keys.findIndex((x) => !!x && (x.label.toLowerCase() === want || x.icon === a.press));
+        if (k < 0) k = keys.findIndex((x) => !!x && x.label.toLowerCase().includes(want));
+      }
+      if (!Number.isInteger(k) || k < 0 || k >= keys.length) throw new Error(`No key "${a.press}" on the ${useStreamDeck.getState().page} page. Keys: ${keys.map((x, i) => (x ? `${i} ${x.label || x.icon}` : null)).filter(Boolean).join(", ")}.`);
+      pressed = pressDeckKey(k, "Agent (Stream Deck)");
+    }
+    return { ...(pressed ? { pressed } : {}), ...streamDeckView() };
   },
 
   music_at(a) {

@@ -255,6 +255,11 @@ export function setIoActionHandler(fn: typeof actionHandler) {
   actionHandler = fn;
 }
 
+/** Run a show action as if a trigger matched (the fader controller's buttons). */
+export function dispatchIoAction(a: IoAction, source: string) {
+  actionHandler(a, source);
+}
+
 function builtInOsc(m: Extract<IncomingMessage, { kind: "osc" }>): IoAction | null {
   const a = m.address.replace(/\/+$/, "");
   const n = (i: number) => {

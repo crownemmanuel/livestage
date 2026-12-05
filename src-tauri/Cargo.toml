@@ -33,6 +33,8 @@ ttf-parser = "0.25"
 sha2 = "0.10"
 ureq = "3"
 http = "1"
+# Elgato Stream Deck (streamdeck.rs). Shared open on macOS so a deck the system or another app holds still opens.
+hidapi = { version = "2.6", features = ["macos-shared-device"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"

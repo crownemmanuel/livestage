@@ -310,6 +310,7 @@ const mcp = new Server(
       "Controls LiveStage, the LED-wall show-control app, while it runs.",
       "Call `status` first. The PREVIEW is the rehearsal monitor; PROGRAM is the live wall the audience sees. Tools marked [LIVE] reach the audience or the lighting console: during a show, only use them when the operator asked.",
       "Build with scene_*/component_*/cue_* tools; `schema` shows the shapes and defaults; `get`/`patch`/`upsert`/`remove` reach any field. Edits change the show file and the preview at once; the live wall keeps its copy until `update_live_scene` or the next take.",
+      "After editing the scene that is live (status → live.scene), call `update_live_scene` in the same step, or the wall keeps playing the old copy. Then make the change seen: re-fire the edited cue yourself when the operator asked for live changes, or tell the operator exactly what to re-trigger (scene, cue or clip) to see it. Never report a timing change as done without one of the two.",
       "Check visual changes with `screenshot`.",
     ].join("\n"),
   },

@@ -16,6 +16,11 @@ export function sceneRows(p: Pick<Project, "scenes" | "groups">): SceneListRow[]
       last.scenes.push(s);
       continue;
     }
+    // A pre-show scene at the very top is 0: the show's own codes do not move.
+    if (!g && s.preshow && rows.every((r) => r.kind === "scene" && r.scene.preshow)) {
+      rows.push({ kind: "scene", scene: s, code: "0" });
+      continue;
+    }
     n++;
     rows.push(g ? { kind: "group", group: g, code: String(n), scenes: [s] } : { kind: "scene", scene: s, code: String(n) });
   }
@@ -53,11 +58,28 @@ export function normalizeGroups(p: Project) {
   p.scenes.forEach((s, i) => (s.number = i + 1));
 }
 
-/** The scene GO continues into after `sceneId`'s last cue, if its group flows. */
+/** The first scene at or after index `from` in running order that is not skipped. */
+function firstPlayable(scenes: Scene[], from: number): Scene | null {
+  for (let i = Math.max(0, from); i < scenes.length; i++) if (!scenes[i].skip) return scenes[i];
+  return null;
+}
+
+/** The scene a run reaching `sceneId` plays: that scene, or when it is skipped the next one that is not. */
+export function playable(p: Pick<Project, "scenes">, sceneId: string): Scene | null {
+  return firstPlayable(p.scenes, p.scenes.findIndex((s) => s.id === sceneId));
+}
+
+/** The scene after `sceneId` in running order, passing over skipped scenes. */
+export function nextPlayable(p: Pick<Project, "scenes">, sceneId: string): Scene | null {
+  const i = p.scenes.findIndex((s) => s.id === sceneId);
+  return i < 0 ? null : firstPlayable(p.scenes, i + 1);
+}
+
+/** The scene GO continues into after `sceneId`'s last cue, if its group flows (skipped scenes passed over). */
 export function flowNext(p: Pick<Project, "scenes" | "groups">, sceneId: string): Scene | null {
   const i = p.scenes.findIndex((s) => s.id === sceneId);
   const s = p.scenes[i];
-  const next = p.scenes[i + 1];
+  const next = i < 0 ? null : firstPlayable(p.scenes, i + 1);
   if (!s?.groupId || !next || next.groupId !== s.groupId) return null;
   const g = p.groups?.find((x) => x.id === s.groupId);
   return g?.flow ? next : null;

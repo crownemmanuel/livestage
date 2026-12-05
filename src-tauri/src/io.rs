@@ -4,6 +4,9 @@
 //! browsers have no UDP), so the Rust shell owns them and relays messages as Tauri events:
 //! `sls://midi` {bytes, ts} and `sls://osc` {address, args, from}.
 //!
+//! A fader controller (control surface) has a MIDI port pair of its own, apart from the show-control
+//! one: `midi_surface_open` / `midi_surface_send`, incoming as `sls://midi-surface` {bytes, ts}.
+//!
 //! Sync commands run on the main thread, which also carries all IPC to both windows, so nothing
 //! here may block: OSC goes out through one sender thread (see `OscSender`), which resolves host
 //! names off the main thread and reports a failure it finds later as `sls://osc-error`.
@@ -34,6 +37,9 @@ pub struct IoState {
     /// Each open MIDI connection with the port name it was opened on.
     midi_in: Mutex<Option<(String, MidiInputConnection<()>)>>,
     midi_out: Mutex<Option<(String, MidiOutputConnection)>>,
+    /// The fader controller's own ports (engine/surface.ts), apart from show-control MIDI.
+    surface_in: Mutex<Option<(String, MidiInputConnection<()>)>>,
+    surface_out: Mutex<Option<(String, MidiOutputConnection)>>,
     osc_stop: Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
     osc_port: Mutex<Option<u16>>,
     /// The listening socket, so a message can be sent from the listen port and its reply comes back to it.
@@ -97,7 +103,34 @@ fn is_noise(bytes: &[u8]) -> bool {
     matches!(bytes.first(), Some(0xF8) | Some(0xF1) | Some(0xFE))
 }
 
+/// macOS: CoreMIDI tells a process about devices plugged in or out on the run loop of the thread that
+/// created the process's first MIDI client; until that run loop runs, every port list it makes is the one
+/// it saw first (a controller plugged in after start never shows). So the first client is made here, on a
+/// thread of its own that only runs its run loop. Call before anything else touches MIDI.
+#[cfg(target_os = "macos")]
+pub fn start_midi_notifications() {
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRunLoopRun();
+    }
+    let _ = std::thread::Builder::new().name("coremidi-notify".into()).spawn(|| {
+        let _client = MidiInput::new(CLIENT).ok();
+        loop {
+            // Returns at once when the run loop has nothing to serve; then wait and look again.
+            unsafe { CFRunLoopRun() };
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn start_midi_notifications() {}
+
 fn open_input(app: &AppHandle, name: &str) -> Result<MidiInputConnection<()>, String> {
+    open_input_as(app, name, "sls-in", "sls://midi")
+}
+
+fn open_input_as(app: &AppHandle, name: &str, label: &str, event: &'static str) -> Result<MidiInputConnection<()>, String> {
     let mut midi_in = MidiInput::new(CLIENT).map_err(|e| format!("MIDI input '{name}': {e}"))?;
     // SysEx stays on: MIDI Show Control arrives as SysEx.
     midi_in.ignore(Ignore::TimeAndActiveSense);
@@ -110,12 +143,12 @@ fn open_input(app: &AppHandle, name: &str) -> Result<MidiInputConnection<()>, St
     midi_in
         .connect(
             &port,
-            "sls-in",
+            label,
             move |_stamp, bytes, _| {
                 if is_noise(bytes) {
                     return;
                 }
-                let _ = handle.emit("sls://midi", MidiEvent { bytes: bytes.to_vec(), ts: now_ms() });
+                let _ = handle.emit(event, MidiEvent { bytes: bytes.to_vec(), ts: now_ms() });
             },
             (),
         )
@@ -123,13 +156,17 @@ fn open_input(app: &AppHandle, name: &str) -> Result<MidiInputConnection<()>, St
 }
 
 fn open_output(name: &str) -> Result<MidiOutputConnection, String> {
+    open_output_as(name, "sls-out")
+}
+
+fn open_output_as(name: &str, label: &str) -> Result<MidiOutputConnection, String> {
     let midi_out = MidiOutput::new(CLIENT).map_err(|e| format!("MIDI output '{name}': {e}"))?;
     let port = midi_out
         .ports()
         .into_iter()
         .find(|p| midi_out.port_name(p).map(|n| n == name).unwrap_or(false))
         .ok_or_else(|| format!("MIDI output '{name}' not found"))?;
-    midi_out.connect(&port, "sls-out").map_err(|e| format!("MIDI output '{name}': {e}"))
+    midi_out.connect(&port, label).map_err(|e| format!("MIDI output '{name}': {e}"))
 }
 
 /// Open (or close, with None) the MIDI input and output by port name. Each side is handled on its
@@ -179,6 +216,54 @@ pub fn midi_send(state: State<IoState>, bytes: Vec<u8>) -> Result<(), String> {
     match guard.as_mut() {
         Some((_, conn)) => conn.send(&bytes).map_err(|e| e.to_string()),
         None => Err("No MIDI output open".into()),
+    }
+}
+
+/// Open (or close, with None) the fader controller's input and output, like `midi_open` (same rules and
+/// error format) but on their own connections, so the controller never mixes with show-control MIDI.
+#[tauri::command]
+pub fn midi_surface_open(app: AppHandle, state: State<IoState>, input: Option<String>, output: Option<String>) -> Result<(), String> {
+    let mut errors: Vec<String> = Vec::new();
+    {
+        let mut slot = state.surface_in.lock().unwrap();
+        let keep = matches!((slot.as_ref(), input.as_ref()), (Some((open, _)), Some(want)) if open == want);
+        if !keep {
+            *slot = None;
+            if let Some(name) = input {
+                match open_input_as(&app, &name, "sls-surface-in", "sls://midi-surface") {
+                    Ok(conn) => *slot = Some((name, conn)),
+                    Err(e) => errors.push(e),
+                }
+            }
+        }
+    }
+    {
+        let mut slot = state.surface_out.lock().unwrap();
+        let keep = matches!((slot.as_ref(), output.as_ref()), (Some((open, _)), Some(want)) if open == want);
+        if !keep {
+            *slot = None;
+            if let Some(name) = output {
+                match open_output_as(&name, "sls-surface-out") {
+                    Ok(conn) => *slot = Some((name, conn)),
+                    Err(e) => errors.push(e),
+                }
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
+/// Send to the fader controller (its lights). Several messages may be packed one after another.
+#[tauri::command]
+pub fn midi_surface_send(state: State<IoState>, bytes: Vec<u8>) -> Result<(), String> {
+    let mut guard = state.surface_out.lock().unwrap();
+    match guard.as_mut() {
+        Some((_, conn)) => conn.send(&bytes).map_err(|e| e.to_string()),
+        None => Err("No fader controller output open".into()),
     }
 }
 

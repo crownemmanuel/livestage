@@ -15,6 +15,7 @@ The app talks to the lighting console (Hog 4), the StageLight lighting desk and 
 | In | StageLight replies | Its hello (version, armed, running page and cue), refusals, and its GO announcements (shown in Settings → StageLight). |
 | Out | OSC to StageMics | Mics live / muted, voice effects, StageMics' scenes and cues ([below](#stagemics-dlive)). StageMics owns the dLive sound desk. |
 | In | StageMics replies | StageMics' hello, active cue and mic states (shown in Settings). |
+| In / out | MIDI fader controller | Its own ports: faders ride the live sound levels, buttons run GO / take live / scene selection, and the levels and lights go back to it ([below](#fader-controller-sound-levels)). |
 
 ### Built-in OSC commands (no mapping needed)
 
@@ -161,6 +162,34 @@ Pages and cues are StageLight's own: a name (case-insensitive), an ID, or a 1-ba
 - **Dante Virtual Soundcard must run in WDM mode** for the app to see it. It runs one engine at a time, ASIO or WDM, and ASIO bypasses Windows' own audio, so only ASIO apps (vMix lists it as "Dante Virtual Soundcard (x64)") can use it then. To switch: in the Dante Virtual Soundcard window press **Stop**, set **Settings → Audio Interface** to **WDM**, press **Start**. In WDM mode it has 16 channels as 8 stereo pairs, each its own Windows output: **DVS Transmit 1-2**, **3-4** … Pick the pair whose channels you want in Dante Controller. ASIO apps on the same computer then lose it, so point vMix at a DVS Transmit output as well (a different pair, or the same one: WDM outputs are shared). When the app finds the Dante ASIO driver installed but no DVS outputs, Settings → Audio output says this.
 - To avoid Windows resampling, set each DVS Transmit output's default format (Control Panel → Sound → the output → Properties → Advanced) to the Dante sample rate shown in Dante Virtual Soundcard (usually 48000 Hz).
 - On the Mac, sound plays in stereo on the device's channels 1+2. On Dante, check those channels in Dante Controller.
+
+## Fader controller (sound levels)
+
+**Settings → Fader controller** lets the sound operator ride the levels of whatever plays on the live wall from a MIDI controller's faders. It is built for the **Donner STARRYCTRL** (a Mackie Control box: 8 faders, 8 knobs, buttons, no motors) and any controller can be learned. The setup belongs to the computer (localStorage), never to the show file. The code is `src/engine/surface.ts`; the Rust side gives it MIDI ports of its own (`midi_surface_open` / `midi_surface_send`, event `sls://midi-surface`), apart from the show-control MIDI above, so do not choose the controller under Settings → MIDI as well.
+
+- **Levels:** the faders move the same trims as Show Mode → Live audio (`ProgramState.mix`), so they are saved in the show (`project/mix`) and come back the next time that sound plays. A strip rides a kind of sound (music, voice, ambience, effects, other sounds, video sound, or several together), everything (master), the Nth source playing (the Live audio order), or one source. A strip over several sources moves them together and keeps their balance (like a VCA); its level is the loudest of them.
+- **Pickup (soft takeover):** after a level changed elsewhere (a new sound with its own saved level, the screen, an agent, the master), a fader moves the sound only once it reaches or crosses the level, so nothing jumps. A fader already resting on the level has it.
+- **Lights:** each strip's level goes back on the fader's own message (pitch bend); the STARRYCTRL has no motors, and its fader light shows whether the fader sits on the level. Mute / Solo light with their state, □ (Select) lights while the strip has sound, Play, and R on strip 1 (the GO-ready light), light only while GO would work (the next cue waits for GO).
+- **Mute and solo** set levels to 0, like the mute on the Live audio panel; unmute and releasing solo give them back. A source that stops while soloed out gets its level back at once.
+- **Buttons** run show actions (the same as Incoming triggers): GO, back, take live (the scene in preview), take next, preview next / previous scene, blackout / standby / freeze. They ignore a second press within 350 ms. **GO from the controller only fires a cue that waits for GO** (a GO cue, or a timed / follow cue left waiting): when the next cue will fire by itself (AUTO), the press is ignored and logged, so a knock on the button cannot skip ahead. GO on screen and the keyboard are not held back.
+- **On screen:** the sliders icon on Show Mode's Live audio panel (or **Show controller** in Settings) draws the controller with what each knob, fader and button does, the levels, where each fader is, and the lights. It floats over the app, so the show runs while it is open.
+- **Hot-plug:** the app watches the ports (every 2 s while one is missing, every 5 s while open) and reopens a controller that was switched off, unplugged or plugged in late, then sends all the lights again. On macOS the first CoreMIDI client is made on a thread that runs its own run loop (`start_midi_notifications`), or a device plugged in after start never shows in any port list.
+
+**STARRYCTRL (DAW mode; Shift + ◀ / ▶ switches modes):** faders = pitch bend on channels 1–8, knobs = relative CC 16–23 (1 = one click right, 65 = one click left), Rec notes 0–7, Solo 8–15, Mute 16–23, Select (□) 24–31, Rewind 91, Fast forward 92, Stop 93, Play 94, Record 95, Up 96, Down 97, Left 98, Right 99, Previous 8 / Next 8 = 46 / 47, all on channel 1. SHIFT sends nothing (the controller keeps it). It shows two ports ("-Master" and "-Private") that both send everything: open one of them for input and output. Both accept the lights.
+
+Default layout: faders 1–5 = music, ambience, voice + video sound, effects, other sounds; 6–7 free; 8 = master; knobs 1–8 = the sources playing, in the Live audio order; Play = GO, Record (●) = take live, Up / Down = previous / next scene. **STARRYCTRL layout** puts it back.
+
+## Stream Deck
+
+Plug in an **Elgato Stream Deck** (the 15-key models, original, v2 and MK.2, and the XL) and it maps itself: no setup. The Rust shell owns the deck over USB HID (`src-tauri/src/streamdeck.rs`, hidapi): it looks for one every 2 s on its own thread while none is open, reads the keys and writes the key images; the webview has no WebHID. `src/engine/streamdeck.ts` decides what each key shows and does, draws each key on a canvas in the deck's own format (JPEG, or BMP for the first model, turned 180°) and sends only the keys that changed. Only the operator window runs it. The setup (on / off, brightness) belongs to the computer (localStorage `sls.streamdeck`), never to the show file; with no deck plugged in nothing runs in the webview.
+
+- **Home:** Show mode (red while a scene is live, with its code), Sounds (how many are playing), Timers (a running timer's time).
+- **Show mode:** the LIVE scene's video character clips, the same buttons as Show Mode's Video characters panel and in the same colours (teal loops, green comes on, red goes off, blue a whole visit); the clip playing has a white outline and a progress bar, a queued clip an amber outline and its countdown, a clip that would jump from the character's pose is dimmed. The scene's effects go on the bottom row when they fit (press toggles, or strikes lightning). It follows the live scene. Nothing live: the page says so.
+- **Sounds:** every sound file in the show (planned ones left out), in running order of first use, then the rest; the small line is the scene that uses it. Press plays it on the live wall the way its first cue plays it (level, loop, trim, speakers; not the cue's ducks or its fading of other sound); press again while it plays fades it out (1.5 s). With nothing live, sounds do not play.
+- **Timers:** the show timers with their time; press starts one. A running timer is left alone (pause and reset stay on screen).
+- **Back** is key 0 (top left) on every page; a page that does not fit gets ◀ / ▶ on the bottom corners.
+- **Safety:** every key acts on PROGRAM, like the Show Mode buttons. Nothing on the deck fires GO, takes a scene, blacks out or touches standby. A key ignores a second press within 350 ms.
+- Other Elgato devices (Mini, Plus, Pedal, Neo) are reported as not supported. Quit Elgato's own Stream Deck app if it is installed: both would draw on the keys.
 
 ## Monitor and test
 

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Activity, BookMarked, Cable, FolderOpen, LampCeiling, Lightbulb, Network, Play, Plus, Radio, RefreshCw, SlidersVertical, Speaker, Square, Trash2, Wand2, Zap } from "lucide-react";
+import { Activity, BookMarked, Cable, FolderOpen, LampCeiling, Lightbulb, Network, Play, Plus, Radio, RefreshCw, SlidersHorizontal, SlidersVertical, Speaker, Square, Trash2, Wand2, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
@@ -19,6 +19,8 @@ import { MessageFields, defaultMessage } from "./MessageFields";
 import { AudioOutputPicker } from "../show/AudioOutputPicker";
 import { SpeakerSetupPanel } from "../show/SpeakerPicker";
 import { WallVideoPanel } from "./WallVideoPanel";
+import { FaderControllerPanel } from "./FaderControllerPanel";
+import { useSurface } from "@/engine/surface";
 import { SidebarDialog, type SidebarSection } from "../SidebarDialog";
 
 const NONE = "__none__";
@@ -42,7 +44,7 @@ function useIoSettings(): [IoSettings, (fn: (io: IoSettings) => void) => void] {
   return [io, set];
 }
 
-export type SettingsSection = "console" | "library" | "stagelight" | "receive" | "triggers" | "midi" | "osc" | "soundApp" | "audio" | "workspace" | "monitor";
+export type SettingsSection = "console" | "library" | "stagelight" | "receive" | "triggers" | "midi" | "surface" | "osc" | "soundApp" | "audio" | "workspace" | "monitor";
 
 const SECTIONS: SidebarSection<SettingsSection>[] = [
   { id: "console", group: "Lighting", label: "Lighting console", icon: <Lightbulb />, blurb: "Where cues and clip markers send GO / release / halt: the Hog 4 on HogNet." },
@@ -51,6 +53,7 @@ const SECTIONS: SidebarSection<SettingsSection>[] = [
   { id: "receive", group: "Show control", label: "Receive from console", icon: <Radio />, blurb: "Let the console or another OSC device drive the show." },
   { id: "triggers", group: "Show control", label: "Incoming triggers", icon: <Zap />, blurb: "Map incoming MIDI / OSC messages to show actions." },
   { id: "midi", group: "Show control", label: "MIDI", icon: <Cable />, blurb: "MIDI Show Control from the console, or MIDI notes from sound." },
+  { id: "surface", group: "Show control", label: "Fader controller", icon: <SlidersHorizontal />, blurb: "Ride the levels of what is playing from a MIDI controller's faders (Donner STARRYCTRL). This computer only." },
   { id: "osc", group: "Show control", label: "Other OSC devices", icon: <Network />, blurb: "More OSC targets (a logger, another app) and announcing every TAKE and GO." },
   { id: "soundApp", group: "Sound", label: "StageMics (dLive)", icon: <SlidersVertical />, blurb: "Mics, voice effects and the dLive: cues and clip markers tell StageMics what to do." },
   { id: "audio", group: "Sound", label: "Audio output", icon: <Speaker />, blurb: "The speakers all of the app's sound plays on, on this computer." },
@@ -77,6 +80,7 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
   }, [open]);
   const soundHello = useSoundApp((s) => (open ? (s.hello?.at ?? 0) : 0));
   const stageLightHello = useStageLight((s) => (open ? (s.hello?.at ?? 0) : 0));
+  const surface = useSurface((s) => (open && s.settings.enabled ? s.status : null));
   const [, tick] = useState(0);
   useEffect(() => {
     if (!open) return;
@@ -89,6 +93,7 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
     console: lastHog && <StatusDot ok={lastHog.dir === "out"} warn={lastHog.dir === "error"} />,
     receive: io.osc.enabled && <StatusDot ok={oscStatus === "listening"} warn={oscStatus === "error"} />,
     midi: io.midi.enabled && <StatusDot ok={midiStatus === "open"} warn={midiStatus === "error"} />,
+    surface: surface && <StatusDot ok={surface === "open"} warn={surface === "error"} />,
     stagelight: io.stagelight?.enabled && <StatusDot ok={Date.now() - stageLightHello < STAGELIGHT_ALIVE_MS} />,
   };
   return (
@@ -99,6 +104,7 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
       {section === "receive" && <ReceiveSection />}
       {section === "triggers" && <TriggersTab />}
       {section === "midi" && <MidiSection />}
+      {section === "surface" && <FaderControllerPanel />}
       {section === "osc" && <OtherOscSection />}
       {section === "soundApp" && <SoundAppSection />}
       {section === "audio" && (
@@ -373,6 +379,7 @@ function MidiSection() {
       <SwitchRow label="Follow MSC cues" hint={'MSC GO cue "12" takes scene 12; cue "12.3" fires cue 3 of scene 12.'} checked={io.midi.mscAuto} onChange={(v) => set((x) => (x.midi.mscAuto = v))} />
       {st.midiError && <p className="text-[12px] text-destructive">{st.midiError}</p>}
       <p className="text-[12px] leading-relaxed text-muted-foreground">On the Hog: Setup → Network → console → MIDI, enable MSC out.</p>
+      <p className="text-[12px] leading-relaxed text-muted-foreground">A fader controller for the sound levels has its own page (Fader controller) and its own ports: do not choose it here too.</p>
     </div>
   );
 }
@@ -555,6 +562,7 @@ const ACTIONS: { value: IoAction["type"]; label: string }[] = [
   { value: "back", label: "Back one cue" },
   { value: "take", label: "Take scene…" },
   { value: "takeNext", label: "Take next scene" },
+  { value: "takeSelected", label: "Take live (scene in preview)" },
   { value: "fireCue", label: "Fire cue… of scene…" },
   { value: "blackout", label: "Blackout" },
   { value: "standby", label: "Standby" },

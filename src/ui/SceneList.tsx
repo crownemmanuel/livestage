@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ArrowDown, ArrowUp, ChevronRight, Copy, CornerDownRight, Ellipsis, FolderOutput, FolderPlus, ListOrdered, Mountain, Plus, Search, Timer, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronRight, Copy, CornerDownRight, Ellipsis, EyeOff, FolderOutput, FolderPlus, ListOrdered, Mountain, Plus, Search, Timer, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -199,7 +199,7 @@ function GroupHeader({ group: g, code, count, hasLive, hasSelected }: { group: S
 }
 
 function SceneItem({ scene: s, code, group, live, selected, groups }: { scene: Scene; code: string; group?: SceneGroup; live: boolean; selected: boolean; groups: SceneGroup[] }) {
-  const { selectScene, setSceneGroup } = useProject.getState();
+  const { selectScene, setSceneGroup, updateScene } = useProject.getState();
   const hex = group ? GROUP_HEX[group.color] : null;
   return (
     <li className="group/scene relative">
@@ -212,7 +212,7 @@ function SceneItem({ scene: s, code, group, live, selected, groups }: { scene: S
         }}
         className={cn("flex w-full items-center gap-2.5 rounded-lg p-1.5 text-left transition-colors", selected ? "bg-accent ring-1 ring-preview/70" : "hover:bg-accent/50")}
       >
-        <div className={cn("relative aspect-video shrink-0 overflow-hidden rounded-md bg-black", group ? "w-[92px]" : "w-[104px]", live && "on-air-frame")}>
+        <div className={cn("relative aspect-video shrink-0 overflow-hidden rounded-md bg-black", group ? "w-[92px]" : "w-[104px]", live && "on-air-frame", s.skip && !live && "opacity-40")}>
           {s.thumbnail ? (
             <img src={s.thumbnail} alt="" className="h-full w-full object-cover" />
           ) : (
@@ -227,8 +227,13 @@ function SceneItem({ scene: s, code, group, live, selected, groups }: { scene: S
           {selected && !live && <span className="absolute right-1 top-1 size-2 rounded-full bg-preview" />}
         </div>
         <div className="min-w-0 flex-1 pr-5">
-          <div className="line-clamp-2 text-[13px] font-medium leading-snug">{s.name}</div>
+          <div className={cn("line-clamp-2 text-[13px] font-medium leading-snug", s.skip && "text-muted-foreground line-through decoration-muted-foreground/60")}>{s.name}</div>
           <div className="mt-0.5 flex items-center gap-2.5 text-[11.5px] text-muted-foreground tabular">
+            {s.skip && (
+              <span className="flex items-center gap-1 text-amber-400" title="Skipped in the show: GO, flow and take-scene go past it. Take it by hand to play it.">
+                <EyeOff className="size-3" /> Skipped
+              </span>
+            )}
             <span className="flex items-center gap-1" title="Cues">
               <ListOrdered className="size-3" /> {s.cues.length}
             </span>
@@ -247,6 +252,18 @@ function SceneItem({ scene: s, code, group, live, selected, groups }: { scene: S
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-56">
+          <DropdownMenuCheckboxItem className="text-[12px]" checked={!!s.skip} onCheckedChange={(v) => updateScene(s.id, (x) => (x.skip = v ? true : undefined))}>
+            Skip in the show
+          </DropdownMenuCheckboxItem>
+          <DropdownMenuCheckboxItem
+            className="text-[12px]"
+            title="A black or holding scene taken before the show starts. At the top of the running order, outside any group, it is numbered 0 and the other scenes keep their numbers."
+            checked={!!s.preshow}
+            onCheckedChange={(v) => updateScene(s.id, (x) => (x.preshow = v ? true : undefined))}
+          >
+            Pre-show (numbered 0)
+          </DropdownMenuCheckboxItem>
+          <DropdownMenuSeparator />
           <DropdownMenuSub>
             <DropdownMenuSubTrigger className="text-[12px]">
               <FolderPlus /> Move to group

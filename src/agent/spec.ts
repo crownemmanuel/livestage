@@ -8,7 +8,7 @@
 // directly with type stripping. When a feature is added to the app, add or extend a command here
 // and its handler, then bump AGENT_SPEC_VERSION (see AGENTS.md).
 
-export const AGENT_SPEC_VERSION = 38;
+export const AGENT_SPEC_VERSION = 43;
 
 /** Default local port of the bridge between the MCP server and the operator window. */
 export const AGENT_PORT = 1431;
@@ -69,7 +69,7 @@ export const AGENT_COMMANDS = {
   },
   list_scenes: {
     readOnly: true,
-    description: "Running order: every scene with its code (1.2), id, name, group, environment, component/cue counts and whether it is selected or live. Groups are listed too.",
+    description: "Running order: every scene with its code (1.2), id, name, group, environment, component/cue counts, whether it is selected or live, skip: true when it is skipped in the show, and preshow: true for a pre-show scene (black or holding, taken before the show; at the very top outside any group it is numbered 0 and the other codes stay; set with scene_update {patch: {preshow: true}}). Groups are listed too.",
     params: args({ query: str("Only scenes whose name contains this (case-insensitive).") }),
   },
   get_scene: {
@@ -252,6 +252,37 @@ export const AGENT_COMMANDS = {
       reset: bool("Put every source back to its designed volume."),
     }),
   },
+  fader_controller: {
+    live: true,
+    description:
+      "The fader controller of this computer (Settings → Fader controller; Show Mode → Live audio → the sliders icon draws it): a MIDI box (Donner STARRYCTRL, Mackie Control layout) whose faders ride the LIVE mixer's trims (the same levels as `mixer`, saved in project/mix) and whose buttons run show actions (GO, take live, scenes). Per computer, never in the show file. Without arguments it only reads: the setup, its status, the ports it can open, and each strip as it stands now (`view`: the sources it rides, its level = the loudest of them, where the hardware fader is, `pickedUp` false = with pickup on, the fader must reach the level before it moves the sound). " +
+      "Setup: {enabled, input, output (MIDI port names; the STARRYCTRL shows two ports that send the same, use one for both), pickup (soft takeover), feedback (send levels and lights to the controller), strips: [{id, label?, target, level, mute, solo, active}], buttons: [{id, control, action}], goLight (a control lit while the next cue waits for GO; default R on strip 1, note 0)}. " +
+      'target: {type:"group", groups:["music"|"voice"|"ambience"|"sfx"|"other"|"video", ...]} (every playing source of those kinds; other = cue sounds of no known kind, video = video sound), {type:"master"} (everything), {type:"slot", index} (the Nth source playing, 0-based, in the order `mixer` lists them), {type:"source", key} (one mixer key), or null. A strip over several sources moves them together and keeps their balance. active = a light on while the strip has sound. ' +
+      'Controls (channel 0-based, 0 = MIDI channel 1): {type:"pitchbend", channel} (MCU fader), {type:"cc", channel, cc, mode:"absolute"|"relative"} (relative = Mackie knob: 1..63 right, 65..127 left), {type:"note", channel, note}. STARRYCTRL in DAW mode: faders pitch bend ch 1-8, knobs relative CC 16-23, Mute notes 16-23, Solo 8-15, Rec 0-7, Select (□) 24-31, Play 94, Stop 93, Rec 95, Rewind 91, FF 92, Up 96, Down 97, Left 98, Right 99 (channel 1). ' +
+      "A go button only fires when the live scene's next cue waits for GO (never an AUTO cue: accidental-press guard; its light shows when it would work). Button action = a trigger action: go, back, takeSelected (take live the scene in preview), takeNext, selectNext, selectPrev, blackout/standby {on}, freeze {op}, take/select {sceneId}, fireCue {sceneId, index}. " +
+      "set merges the given fields into the setup (strips / buttons replace their list), or `strip` + `stripSet` changes one strip. reset = the STARRYCTRL layout (faders 1-5 music, ambience, voice + video sound, effects, other sounds; 8 master; knobs = playing #1-8; □ lit while a strip plays; Play = GO, Record (●) = take live, Up / Down = previous / next scene; SHIFT sends no MIDI). inject acts on raw MIDI bytes as if the controller sent them (moves real levels and runs button actions on the live show). learn waits for the next control moved on the controller and assigns it.",
+    params: args({
+      set: obj("Fields to change: {enabled?, input?, output?, pickup?, feedback?, strips?, buttons?, goLight?}."),
+      strip: str('One strip to change with stripSet: its id ("fader1", "knob3") or 1-based position.'),
+      stripSet: obj("Fields of that strip to change: {label?, target?, level?, mute?, solo?, active?} (null clears)."),
+      reset: bool("Put back the STARRYCTRL layout and buttons (keeps on/off and ports)."),
+      inject: { type: "array", items: { type: "integer" }, description: "Raw MIDI bytes as if from the controller, e.g. [224, 0, 64] = fader 1 to the middle, [144, 94, 127] = Play (GO)." },
+      learn: { type: ["object", "null"], description: '{strip, slot: "level"|"mute"|"solo"|"active"}: assign the next control moved on the controller (null stops). strip may be a button id (slot ignored).' },
+    }),
+  },
+  stream_deck: {
+    live: true,
+    description:
+      "The Elgato Stream Deck of this computer (15-key and XL; plugged in, it maps itself with no setup). Without arguments it only reads: status (off | waiting = none plugged in | connected | unsupported), the device, the setup and the page shown now as keys (key = 0-based index, left to right, top to bottom; label, sub = the small line, big = a timer's time, state = playing | queued | on | running…, dim = a clip that would jump from the pose the character is in, or nothing is live). " +
+      "Pages: home (Show mode, Sounds, Timers), show (the LIVE scene's video character clips, its effects on the bottom row when they fit), sounds (every sound file, running order of first use; press plays it on the live wall with its cue's level / loop / trim, press again while it plays fades it out), timers (press starts a show timer; a running one is left alone). Key 0 is Back on every page but home; pages that do not fit get ◀ / ▶ on the bottom corners. " +
+      "press acts exactly like the key on the deck (works without a deck too, on the 15-key layout): on show and sounds it changes the LIVE wall and its sound. page jumps to a page. set changes this computer's setup {enabled, brightness 0..100}; per computer, never in the show file.",
+    params: args({
+      press: { type: ["integer", "string"], description: "Key to press: 0-based index, or the label of a key on the page shown now." },
+      page: oneOf(["home", "show", "sounds", "timers"], "Show this page (before press, when both are given)."),
+      offset: int("With page: first item shown (paged pages)."),
+      set: obj("Setup to change: {enabled?, brightness?}."),
+    }),
+  },
   music_at: {
     readOnly: true,
     description:
@@ -360,7 +391,7 @@ export const AGENT_COMMANDS = {
   },
   update_live_scene: {
     live: true,
-    description: "Push edits of the scene that is LIVE onto the wall without restarting it (the live scene otherwise keeps the copy taken at TAKE).",
+    description: "Push edits of the scene that is LIVE onto the wall without restarting it (the live scene otherwise keeps the copy taken at TAKE). Call it after every edit to the live scene, then re-fire the edited cue or tell the operator what to re-trigger to see the change.",
     params: args({}),
   },
 
@@ -375,7 +406,7 @@ export const AGENT_COMMANDS = {
     }),
   },
   scene_update: {
-    description: "Change scene fields by deep merge (objects merge, arrays and values replace): name, notes, environment, transition, stopCarriedSounds (true: taking it fades out music still playing from earlier scenes), look, cameraMotion, plateLight, framing, markers, cameraShots, defaultShotId...",
+    description: "Change scene fields by deep merge (objects merge, arrays and values replace): name, notes, environment, transition, stopCarriedSounds (true: taking it fades out music still playing from earlier scenes), skip (true: skipped in the show like a hidden slide; GO, flow, take-next, the run and take-scene actions aimed at it go on to the next scene; null or false plays it again), look, cameraMotion, plateLight, framing, markers, cameraShots, defaultShotId...",
     params: args({ scene: sceneRef, patch: obj("Fields to merge.") }, ["scene", "patch"]),
   },
   scene_duplicate: {
@@ -524,6 +555,22 @@ export const AGENT_COMMANDS = {
       optimise: bool("Re-encode a video that the wall would not play well (default true). false: only probe and report."),
     }),
   },
+  asset_plan: {
+    description:
+      "Add a planned sound to the library: music picked but not downloaded yet (e.g. a Suno song). It has no file; sound cues can use it now and the timeline shows it at `duration`, but nothing plays until the file arrives. To bring the file in later: copy it into the show folder, patch project/assets/<id>/rel to it and remove project/assets/<id>/planned (list_assets shows planned ones, playsFrom \"planned\").",
+    params: args(
+      {
+        name: str("Display name."),
+        source: str("Where it comes from, e.g. \"suno\"."),
+        ref: str("The source's own id (Suno song id), to download it later."),
+        link: str("Page to hear it, e.g. https://suno.com/song/<id>."),
+        duration: num("Expected length in seconds."),
+        note: str("One line for the operator: what it is for."),
+        audioRole: oneOf(["music", "voice", "ambience", "sfx"], "Mixer icon and colour (default: guessed from the name)."),
+      },
+      ["name", "source"],
+    ),
+  },
   asset_check: {
     readOnly: true,
     description:
@@ -604,7 +651,7 @@ export const AGENT_COMMANDS = {
   cloud_push: {
     live: true,
     description:
-      "Send this show to the cloud as the next version (uploads only media the cloud does not have, by SHA-256; an asset whose workspace file exists here is sent from that file). Refuses if the cloud has a version this computer has not taken in (pull first, or force), and while a scene is live unless allowLive. The cloud keeps the newest 10 versions: after the push, older ones and the media only they used are deleted for good (removedVersions, removedMedia in the result). Desktop app only.",
+      "Send this show to the cloud as the next version (uploads only media the cloud does not have, by SHA-256; an asset whose workspace file exists here is sent from that file). Refuses if the cloud has a version this computer has not taken in (pull first, or force), and while a scene is live unless allowLive. The cloud keeps the newest 30 versions: after the push, older ones and the media only they used are deleted for good (removedVersions, removedMedia in the result). Desktop app only.",
     params: args({
       force: bool("Push even though the cloud has a newer version this computer has not taken in (the other computer will merge it)."),
       allowLive: bool("Push even though a scene is live (the operator confirmed)."),
@@ -627,7 +674,7 @@ export const AGENT_COMMANDS = {
   cloud_versions: {
     readOnly: true,
     description:
-      "The versions of a show the cloud still has, newest first (the newest 10 are kept): number, when and where each was made, scene count, media size, and which is current. Restore one with cloud_pull {version}. Desktop app only, signed in.",
+      "The versions of a show the cloud still has, newest first (the newest 30 are kept): number, when and where each was made, scene count, media size, and which is current. Restore one with cloud_pull {version}. Desktop app only, signed in.",
     params: args({ showId: str("Which show in the cloud (default: this show).") }),
   },
   update_check: {
