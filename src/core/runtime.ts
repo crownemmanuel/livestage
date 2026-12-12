@@ -3,7 +3,7 @@ import { EFFECT_DEFS, num } from "./effects";
 import { uid } from "./ids";
 import { clipStateAt, initialSegments, scheduleClip } from "./clipActor";
 import { LION_ACTION_INFO } from "./lion";
-import { soundLives } from "./music";
+import { GLIDE_FADE, glideSound, playingToCarryOn, soundLives } from "./music";
 import type {
   BackgroundComponent,
   ActorComponent,
@@ -634,7 +634,10 @@ export function applyCommand(rt: SceneRuntime, poses: ActorPoses, cmd: Command, 
       if (cmd.levels?.length) ev.levels = cmd.levels;
       if (cmd.fadeOthers && (cmd.fadeOthers.which === "all" || cmd.fadeOthers.which.length)) ev.fadeOthers = cmd.fadeOthers;
       if (cmd.speakers?.length) ev.speakers = cmd.speakers;
-      return { rt: { ...rt, sounds: trimSounds([...(rt.sounds ?? []), ev]) }, poses };
+      // The file is already playing, carried in from an earlier scene: it carries on and glides to this level.
+      const prev = playingToCarryOn(rt.sounds ?? [], cmd.assetId, t);
+      const next = prev ? glideSound(prev, ev, t, cmd.fadeIn && cmd.fadeIn > 0 ? cmd.fadeIn : GLIDE_FADE, ev.id) : ev;
+      return { rt: { ...rt, sounds: trimSounds([...(rt.sounds ?? []), next]) }, poses };
     }
     case "sounds":
       return cmd.events.length ? { rt: { ...rt, sounds: trimSounds([...(rt.sounds ?? []), ...cmd.events]) }, poses } : { rt, poses };

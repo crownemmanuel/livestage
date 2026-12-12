@@ -60,6 +60,10 @@ export type BusMessage =
   /** Sound assets the audio host keeps decoded, ready to start on the beat (engine/audio.ts warmSounds). */
   | { type: "warm"; sounds: string[] }
   | { type: "output-status"; status: OutputStatus }
+  /** Operator → output: the Live audio panel is open, meter the sound for the next few seconds (engine/meters.ts). */
+  | { type: "meters-want" }
+  /** Output → operator: peak level of each source it plays, dBFS after its fader, about 12 times a second. */
+  | { type: "meters"; levels: Record<string, number> }
   | { type: "output-bye" };
 
 // ---------------------------------------------------------------- program packing

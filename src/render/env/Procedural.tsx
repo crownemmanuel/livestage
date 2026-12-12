@@ -3,6 +3,7 @@ import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { clamp, smoothstep } from "@/core/clock";
+import { mediaElapsed } from "@/core/runtime";
 import { fbm, rng } from "@/core/noise";
 import { terrainHeight } from "@/core/terrain";
 import type { EnvironmentPreset, ProceduralComponent } from "@/core/types";
@@ -94,8 +95,11 @@ function birdGeometry() {
   return g;
 }
 
+/** Metres above their flight band that birds with enter "fly" start from (well above a 4:1 wall's view). */
+const FLY_IN_RISE = 14;
+
 function Birds({ comp }: { comp: ProceduralComponent }) {
-  const { frame } = useStage();
+  const { frame, getRt } = useStage();
   const presence = useLayerPresence(comp.id, comp.fade);
   const { mesh, mat, flocks, birds } = useMemo(() => {
     const mat = new THREE.ShaderMaterial({
@@ -136,8 +140,17 @@ function Birds({ comp }: { comp: ProceduralComponent }) {
   const p2 = useMemo(() => new THREE.Vector3(), []);
 
   useFrame(() => {
-    const t = frame.ts;
-    const vis = presence() * (1 - smoothstep(0.6, 0.9, frame.tod)) * (1 - frame.storm * 0.7);
+    // Flight (and wingbeat) run on the scene clock scaled by `speed` and by any "media.speed" ramp on this layer
+    // (mediaElapsed integrates the ramp), so a cue can slow the flock smoothly to a stop without a jump.
+    const rt = getRt();
+    // Same start time as the media.speed reducer uses, with or without a ramp, so starting one never jumps.
+    const ramped = rt ? mediaElapsed(rt, comp.id, Math.max(0, rt.layers[comp.id]?.startAt ?? 0), frame.t, 1) : frame.ts;
+    const t = ramped * (comp.speed ?? 1);
+    const pr = presence();
+    // "fly": the flock comes down from above the frame as it is shown (and climbs out as it is hidden), instead of fading in place.
+    const fly = comp.enter === "fly";
+    const drop = fly ? Math.pow(1 - pr, 3) * FLY_IN_RISE : 0;
+    const vis = (fly ? Math.min(1, pr * 4) : pr) * (1 - smoothstep(0.6, 0.9, frame.tod)) * (1 - frame.storm * 0.7);
     mesh.visible = vis > 0.01;
     mat.uniforms.uTime.value = t;
     mat.uniforms.uOpacity.value = vis;
@@ -150,7 +163,7 @@ function Birds({ comp }: { comp: ProceduralComponent }) {
       const R = fl.rad + b.across + 4 * Math.sin(tt * 0.17 + fl.ph * 1.3);
       return out.set(
         cx + Math.cos(th) * R + 6 * Math.sin(tt * 0.07 + fl.ph),
-        fl.h + b.dy + 1.2 * Math.sin(tt * 0.5 + b.wob) + 2 * Math.sin(tt * 0.13 + fl.ph),
+        fl.h + b.dy + 1.2 * Math.sin(tt * 0.5 + b.wob) + 2 * Math.sin(tt * 0.13 + fl.ph) + drop,
         cz + Math.sin(th) * R * 0.55,
       );
     };
@@ -168,7 +181,7 @@ function Birds({ comp }: { comp: ProceduralComponent }) {
       const bank = clamp((-turn / 0.04) * 0.25, -0.6, 0.6);
       e.set(pitch, yaw, bank);
       q.setFromEuler(e);
-      s.setScalar(b.size);
+      s.setScalar(b.size * (comp.size ?? 1));
       m4.compose(v.copy(p0), q, s);
       mesh.setMatrixAt(i, m4);
     });

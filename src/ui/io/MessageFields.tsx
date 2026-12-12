@@ -7,7 +7,7 @@ import { uid } from "@/core/ids";
 import type { HogKind, HogOp, IoMessage, SoundAppMessage, SoundAppOp, StageLightMessage, StageLightOp } from "@/core/types";
 import { defaultStageLightMessage, findCatalogPage, resolveWithCatalog, stageLightTarget, STAGELIGHT_OPS } from "@/core/stageLight";
 import { HOG_KIND_LABEL, HOG_OP_LABEL, oscWantsText, type HogMessage } from "@/engine/io";
-import { SOUND_OP_LABEL } from "@/core/soundControl";
+import { findSoundScene, resolveSoundWithCatalog, SOUND_OP_LABEL, soundCueLabel, soundSceneLabel, soundTarget } from "@/core/soundControl";
 import { useSoundApp } from "@/engine/soundApp";
 import { useProject, NO_ITEMS } from "@/store/project";
 import { NumberInput, SelectBox } from "../fields";
@@ -360,6 +360,9 @@ function SoundFields({ m, onChange, cls }: { m: SoundAppMessage; onChange: (m: I
   const roomy = useContext(Roomy);
   const scenes = useProject((s) => s.project.scenes);
   const on = useProject((s) => !!s.project.io?.sound?.enabled);
+  const catalog = useProject((s) => s.project.io?.sound?.catalog ?? null);
+  /** "This scene" = the scene being edited. */
+  const owner = useProject((s) => s.selectedSceneId);
   const mics = useSoundApp((s) => s.mics);
   const micNames = [...new Set(Object.entries(mics).flatMap(([n, x]) => [x.name, n]).filter(Boolean))];
   const who = (value: string, set: (v: string) => void) => (
@@ -372,21 +375,73 @@ function SoundFields({ m, onChange, cls }: { m: SoundAppMessage; onChange: (m: I
       </datalist>
     </Labeled>
   );
-  const sceneBox = (sceneId: string | null, set: (id: string | null) => void) => (
-    <Labeled label="Scene" wide>
-      <SelectBox className={`${cls} ${w("w-[170px]")}`} value={sceneId ?? THIS_SCENE} onChange={(v) => set(v === THIS_SCENE ? null : v)} options={[{ value: THIS_SCENE, label: "This scene" }, ...scenes.map((x) => ({ value: x.id, label: `${x.number}. ${x.name}` }))]} />
-    </Labeled>
-  );
+  const sceneBox = (sceneId: string | null, set: (id: string | null) => void) => {
+    if (!catalog)
+      return (
+        <Labeled label="Scene" wide>
+          <SelectBox className={`${cls} ${w("w-[170px]")}`} value={sceneId ?? THIS_SCENE} onChange={(v) => set(v === THIS_SCENE ? null : v)} options={[{ value: THIS_SCENE, label: "This scene" }, ...scenes.map((x) => ({ value: x.id, label: `${x.number}. ${x.name}` }))]} />
+        </Labeled>
+      );
+    // A LiveStage scene id StageMics knows through its aliases still shows as that StageMics scene.
+    const viaAlias = sceneId && !catalog.scenes.some((x) => x.id === sceneId) ? findSoundScene(catalog, sceneId) : null;
+    const options = catalog.scenes.map((x) => ({ value: x.id, label: soundSceneLabel(x) }));
+    if (viaAlias && sceneId) options.push({ value: sceneId, label: `${soundSceneLabel(viaAlias)} (by its LiveStage scene)` });
+    return (
+      <Labeled label="Scene" wide>
+        <CatalogPick cls={cls} width="w-[200px]" app="StageMics" typeLabel="Type a scene id…" value={sceneId ?? ""} options={options} empty="This scene" placeholder="this scene" title="StageMics scene (from its catalog), or This scene: the StageMics scene that stands for the LiveStage scene this cue belongs to" onPick={(v) => set(v.trim() || null)} />
+      </Labeled>
+    );
+  };
+  const cueBox = (m: Extract<SoundAppMessage, { op: "cueGo" }>) => {
+    const sc = catalog ? findSoundScene(catalog, m.sceneId ?? owner) : null;
+    if (!sc)
+      return (
+        <Labeled label="cue">
+          <NumberInput className={`${cls} ${w("w-14")}`} value={m.cue} min={1} step={1} onChange={(v) => onChange({ type: "sound", op: "cueGo", sceneId: m.sceneId, cue: Math.max(1, Math.round(v)) })} />
+        </Labeled>
+      );
+    return (
+      <Labeled label="cue" wide>
+        <CatalogPick
+          cls={cls}
+          width="w-[200px]"
+          app="StageMics"
+          typeLabel="Type a number…"
+          value={m.cueId ?? String(m.cue)}
+          options={sc.cues.map((e) => ({ value: e.id, label: soundCueLabel(e) }))}
+          placeholder="1"
+          title="A cue of that StageMics scene. Picked from the catalog it is stored by StageMics' cue id, which stays right when cues are added or moved; a typed number is the cue's position (1 = first)."
+          onPick={(v) => {
+            const t = v.trim();
+            const next: SoundAppMessage = /^\d+$/.test(t) ? { type: "sound", op: "cueGo", sceneId: m.sceneId, cue: Math.max(1, +t) } : { type: "sound", op: "cueGo", sceneId: m.sceneId, cue: m.cue, cueId: t || undefined };
+            onChange(resolveSoundWithCatalog(next, catalog, owner));
+          }}
+        />
+      </Labeled>
+    );
+  };
+  const target = soundTarget(m, catalog, owner);
   return (
     <>
       <Labeled label="Command" roomyOnly>
         <SelectBox className={`${cls} ${w("w-[150px]")}`} value={m.op} onChange={(op) => onChange(soundWithOp(m, op))} options={SOUND_OPS} />
       </Labeled>
-      {(m.op === "sceneSelect" || m.op === "sceneActivate" || m.op === "cueGo") && sceneBox(m.sceneId, (sceneId) => onChange({ ...m, sceneId }))}
-      {m.op === "cueGo" && (
-        <Labeled label="cue">
-          <NumberInput className={`${cls} ${w("w-14")}`} value={m.cue} min={1} step={1} onChange={(v) => onChange({ ...m, cue: Math.max(1, Math.round(v)) })} />
-        </Labeled>
+      {(m.op === "sceneSelect" || m.op === "sceneActivate" || m.op === "cueGo") &&
+        sceneBox(m.sceneId, (sceneId) => {
+          // A new scene keeps the cue's number and looks it up again there.
+          const next: SoundAppMessage =
+            m.op === "cueGo" ? { type: "sound", op: "cueGo", sceneId, cue: m.cue } : { type: "sound", op: m.op, sceneId, ...(m.op === "sceneActivate" && m.always ? { always: true } : {}) };
+          onChange(sceneId ? resolveSoundWithCatalog(next, catalog, owner) : next);
+        })}
+      {m.op === "cueGo" && cueBox(m)}
+      {m.op === "sceneActivate" && (
+        <label
+          className="flex h-8 shrink-0 cursor-pointer items-center gap-1.5 text-[12px] text-muted-foreground"
+          title="Activate even when Settings → StageMics → Activate mics on scene change is off (music scenes, whose mic cues follow the track)"
+        >
+          <input type="checkbox" className="size-3.5 accent-current" checked={!!m.always} onChange={(e) => onChange({ type: "sound", op: "sceneActivate", sceneId: m.sceneId, ...(m.label ? { label: m.label } : {}), ...(e.target.checked ? { always: true } : {}) })} />
+          Always
+        </label>
       )}
       {m.op === "mic" && (
         <>
@@ -408,6 +463,14 @@ function SoundFields({ m, onChange, cls }: { m: SoundAppMessage; onChange: (m: I
             </Labeled>
           )}
         </>
+      )}
+      {target.missing ? (
+        <span className={cn("text-[11px] text-destructive", roomy && "col-span-full")} title="Pick it again from the list, or check StageMics">
+          ⚠ {target.missing}
+          {"label" in m && m.label ? ` (was ${m.label})` : ""}
+        </span>
+      ) : (
+        target.text && <span className={cn("text-[11px] text-muted-foreground/70", roomy && "col-span-full")} title={catalog ? "In StageMics' words" : "As picked; StageMics' catalog is not loaded"}>StageMics · {target.text}</span>
       )}
       {!on && <span className={cn("text-[10.5px] text-armed", roomy && "col-span-full")}>StageMics link is off (Settings → StageMics)</span>}
       {roomy && (m.op === "mic" || m.op === "fx") && (
@@ -444,7 +507,7 @@ const EMPTY = "__empty__";
  * Pick from StageLight's catalog, or type a name (StageLight resolves names and numbers too).
  * Without a catalog it is a text box. A value the catalog does not know shows with a warning.
  */
-function CatalogPick({ value, options, empty, onPick, cls, width, placeholder, title }: { value: string; options: { value: string; label: string }[] | null; /** Label of the empty choice ("Next cue"), if empty is allowed. */ empty?: string; onPick: (v: string) => void; cls: string; width: string; placeholder?: string; title?: string }) {
+function CatalogPick({ value, options, empty, onPick, cls, width, placeholder, title, app = "StageLight", typeLabel = "Type a name…" }: { value: string; options: { value: string; label: string }[] | null; /** Label of the empty choice ("Next cue"), if empty is allowed. */ empty?: string; onPick: (v: string) => void; cls: string; width: string; placeholder?: string; title?: string; /** Whose catalog, for the ⚠ of an unknown value. */ app?: string; typeLabel?: string }) {
   const w = useWidth();
   const [typing, setTyping] = useState(false);
   if (!options || typing)
@@ -461,7 +524,7 @@ function CatalogPick({ value, options, empty, onPick, cls, width, placeholder, t
       />
     );
   const known = !value || options.some((o) => o.value === value);
-  const all = [...(empty !== undefined ? [{ value: EMPTY, label: empty }] : []), ...options, ...(known ? [] : [{ value, label: `⚠ ${value} (not in StageLight)` }]), { value: TYPE, label: "Type a name…" }];
+  const all = [...(empty !== undefined ? [{ value: EMPTY, label: empty }] : []), ...options, ...(known ? [] : [{ value, label: `⚠ ${value} (not in ${app})` }]), { value: TYPE, label: typeLabel }];
   return <SelectBox className={`${cls} ${w(width)}`} value={value || (empty !== undefined ? EMPTY : TYPE)} onChange={(v) => (v === TYPE ? setTyping(true) : onPick(v === EMPTY ? "" : v))} options={all} />;
 }
 
@@ -529,6 +592,22 @@ function StageLightFields({ m, onChange, cls }: { m: StageLightMessage; onChange
             onPick={(name) => set({ ...m, name })}
           />
         </Labeled>
+      )}
+      {m.op === "releasePage" && (
+        <>
+          <Labeled label="page">
+            <CatalogPick
+              cls={cls}
+              width="w-[150px]"
+              value={m.page}
+              options={catalog?.pages.map((p) => ({ value: p.id, label: `${p.number}. ${p.name}` })) ?? null}
+              placeholder="Act 1"
+              title="The page whose running cues are released (their looks and effects). Every other page keeps running."
+              onPick={(page) => set({ ...m, page })}
+            />
+          </Labeled>
+          <FadeBox value={m.fade} cls={cls} onChange={(fade) => onChange({ ...m, fade })} />
+        </>
       )}
       {(m.op === "stop" || m.op === "clear") && <FadeBox value={m.fade} cls={cls} onChange={(fade) => onChange({ ...m, fade })} />}
       {m.op === "blackout" && (

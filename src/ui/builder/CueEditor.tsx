@@ -60,7 +60,7 @@ export const ACTION_INFO: Record<MenuType, { label: string; icon: ReactNode }> =
   background: { label: "Background", icon: <Image /> },
   effect: { label: "Effect", icon: <Sparkles /> },
   "effect.param": { label: "Effect setting", icon: <SlidersHorizontal /> },
-  "media.speed": { label: "Video speed", icon: <Gauge /> },
+  "media.speed": { label: "Speed (video, birds)", icon: <Gauge /> },
   drive: { label: "Walk to (hold to move)", icon: <Footprints /> },
   timeOfDay: { label: "Time of day", icon: <Sun /> },
   names: { label: "Family tree", icon: <Users /> },
@@ -655,7 +655,7 @@ export function ActionRow({ a, scene, scenes, onChange, onRemove }: { a: CueActi
     case "media.speed":
       body = (
         <>
-          {sel(a.layerId, scene.components.filter((c) => c.kind === "video" || (c.kind === "background" && c.source === "media")).map((c) => ({ value: c.id, label: c.name })), (v) => onChange({ ...a, layerId: v }), "w-[160px]")}
+          {sel(a.layerId, scene.components.filter((c) => c.kind === "video" || (c.kind === "background" && c.source === "media") || (c.kind === "procedural" && c.element === "birds")).map((c) => ({ value: c.id, label: c.name })), (v) => onChange({ ...a, layerId: v }), "w-[160px]")}
           {lbl("to")}
           <NumberInput className="h-6 w-14" value={a.rate} min={-8} max={16} step={0.25} onChange={(v) => onChange({ ...a, rate: v })} />
           {lbl("× over")}

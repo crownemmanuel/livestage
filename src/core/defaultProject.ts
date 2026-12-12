@@ -148,8 +148,8 @@ export function defaultEffectPresets(): EffectPreset[] {
     { id: uid("pre"), name: "Heavy Downpour", effect: "rain", params: { ...EFFECT_DEFS.rain.defaults, intensity: 1, speed: 24, wind: 0.45, opacity: 0.85 } },
     { id: uid("pre"), name: "Low Valley Mist", effect: "fog", params: { ...EFFECT_DEFS.fog.defaults, density: 0.5, height: 0.22, speed: 0.2 } },
     { id: uid("pre"), name: "Thick Night Fog", effect: "fog", params: { ...EFFECT_DEFS.fog.defaults, density: 0.9, height: 0.6, color: "#8d95a6" } },
-    { id: uid("pre"), name: "Distant Lightning", effect: "lightning", params: { ...EFFECT_DEFS.lightning.defaults, brightness: 0.5, thunderDelay: 3.5 } },
-    { id: uid("pre"), name: "Close Strike", effect: "lightning", params: { ...EFFECT_DEFS.lightning.defaults, brightness: 1.8, thunderDelay: 0.2, duration: 0.8 } },
+    { id: uid("pre"), name: "Distant Lightning", effect: "lightning", params: { ...EFFECT_DEFS.lightning.defaults, brightness: 0.5, thunderDelay: 0 } },
+    { id: uid("pre"), name: "Close Strike", effect: "lightning", params: { ...EFFECT_DEFS.lightning.defaults, brightness: 1.8, thunderDelay: 0, duration: 0.8 } },
   ];
 }
 

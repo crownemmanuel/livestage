@@ -12,6 +12,7 @@ import type { Scene, SceneGroup } from "@/core/types";
 import { useProject } from "@/store/project";
 import { useShow } from "@/store/show";
 import { hold } from "@/engine/transport";
+import { stopRun, useRun } from "@/engine/operator";
 
 function fmtDur(s: number | null) {
   if (!s) return null;
@@ -44,7 +45,9 @@ export function SceneList() {
   const canUp = !!sel && selIdx > 0 && (!sel.groupId || scenes[selIdx - 1].groupId === sel.groupId);
   const canDown = !!sel && selIdx < scenes.length - 1 && (!sel.groupId || scenes[selIdx + 1].groupId === sel.groupId);
 
-  const item = (s: Scene, group?: SceneGroup) => <SceneItem key={s.id} scene={s} code={codes.get(s.id) ?? String(s.number)} group={group} live={s.id === live} selected={s.id === selectedId} groups={groups ?? []} />;
+  const item = (s: Scene, group?: SceneGroup) => (
+    <SceneItem key={s.id} scene={s} code={codes.get(s.id) ?? String(s.number)} group={group} live={s.id === live} selected={s.id === selectedId} groups={groups ?? []} onDelete={s.id === liveSceneId ? null : () => setConfirm(s)} />
+  );
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-card/40">
@@ -198,14 +201,16 @@ function GroupHeader({ group: g, code, count, hasLive, hasSelected }: { group: S
   );
 }
 
-function SceneItem({ scene: s, code, group, live, selected, groups }: { scene: Scene; code: string; group?: SceneGroup; live: boolean; selected: boolean; groups: SceneGroup[] }) {
-  const { selectScene, setSceneGroup, updateScene } = useProject.getState();
+function SceneItem({ scene: s, code, group, live, selected, groups, onDelete }: { scene: Scene; code: string; group?: SceneGroup; live: boolean; selected: boolean; groups: SceneGroup[]; onDelete: (() => void) | null }) {
+  const { selectScene, setSceneGroup, updateScene, duplicateScene } = useProject.getState();
   const hex = group ? GROUP_HEX[group.color] : null;
   return (
     <li className="group/scene relative">
       <button
         onClick={() => {
           const other = s.id !== useProject.getState().selectedSceneId;
+          // Picking a scene by hand ends a rehearsal run, or it would carry the preview on past it.
+          if (other && useRun.getState().on) stopRun();
           selectScene(s.id);
           // In Build a scene comes up held, so its sound does not start until Play (or Space).
           if (other && useProject.getState().mode === "builder") hold("preview", "pause");
@@ -285,6 +290,13 @@ function SceneItem({ scene: s, code, group, live, selected, groups }: { scene: S
               <FolderOutput /> Take out of the group
             </DropdownMenuItem>
           )}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem className="text-[12px]" onSelect={() => duplicateScene(s.id)}>
+            <Copy /> Duplicate
+          </DropdownMenuItem>
+          <DropdownMenuItem className="text-[12px]" variant="destructive" disabled={!onDelete} title={onDelete ? undefined : "The live scene can't be deleted"} onSelect={() => onDelete?.()}>
+            <Trash2 /> Delete scene…
+          </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
     </li>

@@ -80,6 +80,9 @@ const hello = parseStageLightReply("/stagelight/hello", ["StageLight", "0.2.0", 
 ok("hello", hello?.kind === "hello" && hello.version === "0.2.0" && hello.armed === false && hello.page === "Act 1" && hello.cue === "Sunrise");
 const test = parseStageLightReply("/stagelight/hello", ["StageLight", "test"]);
 ok("target test hello (2 args)", test?.kind === "hello" && test.armed === null);
+const sos = parseStageLightReply("/stagelight/hello", ["StageLight", "0.9.3", 1, "Act 1", "Sunrise", 12, 1]);
+ok("hello with Manual takeover (7th arg)", sos?.kind === "hello" && sos.manualTakeover === true && sos.catalogRevision === 12);
+ok("an older hello has no takeover", hello?.kind === "hello" && hello.manualTakeover === false);
 const live = parseStageLightReply("/stagelight/cue/live", ["pg1", "Act 1", 4, "Sunrise", "e9"]);
 ok("cue/live", live?.kind === "live" && live.cueNumber === 4 && live.pageName === "Act 1" && live.entryId === "e9");
 const err = parseStageLightReply("/stagelight/error", ["/stagelight/go/cue", "No cue 9 on Act 1"]);

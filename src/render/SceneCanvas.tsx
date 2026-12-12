@@ -5,7 +5,7 @@ import { clamp, easeIn, easeOut, now } from "@/core/clock";
 import { evalCamera, followPose } from "@/core/runtime";
 import type { ActorPoses, Asset, LookSettings, SceneRuntime } from "@/core/types";
 import { PostFX } from "./post";
-import { makeFrameState, StageContext, unseenSlots, updateFrame, useStage, type SlotRole, type StageCtx, type TransitionView } from "./frame";
+import { drawnSlots, makeFrameState, PICTURE_WAIT_MS, picturePlates, StageContext, unseenSlots, updateFrame, useStage, type SlotRole, type StageCtx, type TransitionView } from "./frame";
 import { Sky } from "./env/Sky";
 import { Rocks, Terrain, Trees } from "./env/Terrain";
 import { Grass } from "./env/Grass";
@@ -311,9 +311,18 @@ function CameraRig() {
   return null;
 }
 
+/** The scene's current background is a video that has no frame yet (see picturePlates). */
+function awaitsPicture(rt: SceneRuntime, assets: Asset[]): boolean {
+  const id = rt.background.current;
+  const c = id ? rt.scene.components.find((x) => x.id === id) : undefined;
+  if (!c || c.kind !== "background" || c.source !== "media" || !c.media.assetId) return false;
+  if (assets.find((a) => a.id === c.media.assetId)?.type !== "video") return false;
+  return !picturePlates.get(rt.key)?.has(c.id);
+}
+
 /** Renders back layers, the 3D world, front layers and overlays in order. */
 function Compositor({ back, front, fx, children, background, onCapture, look }: { back: ReactNode; front: ReactNode; fx: ReactNode; children: ReactNode; background: string; onCapture?: (d: string) => void; look?: LookSettings }) {
-  const { canvasW, canvasH, frame, role, getRt } = useStage();
+  const { canvasW, canvasH, frame, role, getRt, assets } = useStage();
   const post = useMemo(() => new PostFX(), []);
   useEffect(() => () => post.dispose(), [post]);
   const bufSize = useMemo(() => new THREE.Vector2(), []);
@@ -326,6 +335,15 @@ function Compositor({ back, front, fx, children, background, onCapture, look }: 
   const warmed = useRef(0);
   /** The first warm-up's programs are linked: only then is anything drawn (see below). */
   const ready = useRef(false);
+  /** A program slot has drawn its first frame (see picturePlates), and the key it was listed under. */
+  const drawn = useRef(false);
+  const drawnKey = useRef<string | null>(null);
+  useEffect(
+    () => () => {
+      if (drawnKey.current) drawnSlots.delete(drawnKey.current);
+    },
+    [],
+  );
 
   useFrame(({ gl, scene, camera }) => {
     gl.autoClear = false;
@@ -368,6 +386,15 @@ function Compositor({ back, front, fx, children, background, onCapture, look }: 
     if (role !== "preview") {
       const rt = getRt();
       if (rt && unseenSlots.has(rt.key)) return;
+      // Its first frame waits for the background's (see picturePlates): the clear canvas shows the scene under it.
+      if (!drawn.current) {
+        if (rt && awaitsPicture(rt, assets) && performance.now() - mountedAt < PICTURE_WAIT_MS) return;
+        drawn.current = true;
+        if (rt) {
+          drawnKey.current = rt.key;
+          drawnSlots.add(rt.key);
+        }
+      }
     }
     // The flat layers share the framing with the 3D camera.
     if (ortho.zoom !== frame.frameZoom || ortho.position.x !== (frame.frameX - 0.5) * canvasW || ortho.position.y !== (0.5 - frame.frameY) * canvasH) {

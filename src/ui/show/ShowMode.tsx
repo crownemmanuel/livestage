@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { TakeoverBanner } from "@/ui/TakeoverBanner";
 import { speakerLabel } from "@/engine/speakers";
 import {
   ArrowRightLeft,
@@ -50,7 +51,7 @@ import { clamp, now, sceneNow } from "@/core/clock";
 import { nextCueIsAuto } from "@/core/runtime";
 import type { CueAction, TransitionKind, TransitionSpec } from "@/core/types";
 import { describeMessage, useIo } from "@/engine/io";
-import { cancelPending, cueControl, pendingCount, takeScene } from "@/engine/operator";
+import { cancelPending, cueControl, pendingCount, pickTakeFrom, takeLive, takeScene, useTakeFrom } from "@/engine/operator";
 import { StageView } from "@/render/StageView";
 import { selectedScene, useProject } from "@/store/project";
 import { useShow, type Target } from "@/store/show";
@@ -218,6 +219,7 @@ function Monitors() {
 
   return (
     <div className="border-b border-border px-3 pb-3 pt-2">
+      <TakeoverBanner className="mb-2" />
       <div className="grid grid-cols-[minmax(0,1fr)_clamp(128px,12vw,168px)_minmax(0,1fr)] items-start gap-3">
         <div className="min-w-0">
           <MonitorHeader kind="preview" info="Rehearse here: selecting a scene, firing its cues, zooming and scrubbing never reach the audience until you take it live.">
@@ -340,6 +342,7 @@ function TakeBar() {
   const assets = useProject((s) => s.project.assets);
   const next = useShow((s) => s.nextTransition);
   const transition = useShow((s) => s.program.transition);
+  const liveSceneId = useShow((s) => (s.program.standby ? null : (s.program.runtime?.scene.id ?? null)));
   const busy = !!transition;
   const spec: TransitionSpec | null = next ?? scene?.transition ?? null;
   const setSpec = (p: Partial<TransitionSpec>) => spec && useShow.getState().setNextTransition({ ...spec, ...p });
@@ -360,8 +363,14 @@ function TakeBar() {
     return () => cancelAnimationFrame(frame);
   }, [startedAt, duration]);
 
+  const isLiveAlready = !!scene && liveSceneId === scene.id;
+  // The cue picked in the preview cue list: TAKE starts the scene there.
+  const pick = useTakeFrom((s) => s.pick);
+  const from = scene && pick?.sceneId === scene.id ? scene.cues.findIndex((c) => c.id === pick.cueId) : -1;
+
   return (
-    <div className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-border bg-gradient-to-b from-card to-well p-2 shadow-[inset_0_1px_0_0_rgb(255_255_255/0.04)]" role="group" aria-label="Transition controls">
+    // data-take-from-keep: using these controls keeps the cue picked to take from (clicking elsewhere clears it).
+    <div data-take-from-keep className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-border bg-gradient-to-b from-card to-well p-2 shadow-[inset_0_1px_0_0_rgb(255_255_255/0.04)]" role="group" aria-label="Transition controls">
       <div className="flex h-4 items-center justify-between gap-1 text-[11px] font-semibold text-foreground/80">
         Transition
         {next && (
@@ -389,14 +398,14 @@ function TakeBar() {
       )}
       <Button
         disabled={!scene || busy}
-        onClick={() => scene && firstPress("take") && void takeScene(scene.id)}
+        onClick={() => scene && firstPress("take") && void takeLive(scene.id)}
         className={cn("relative h-9 w-full min-w-0 overflow-hidden rounded-lg border border-white/10 px-1 font-key text-[13px] font-bold text-white shadow-[0_0_22px_-6px] shadow-live disabled:opacity-100", busy || !scene ? "bg-muted shadow-none" : "bg-gradient-to-b from-red-500 to-red-600 hover:from-red-400 hover:to-red-500")}
         aria-busy={busy}
-        title={busy ? "Transition in progress" : "Ctrl/⌘ + Enter"}
+        title={busy ? "Transition in progress" : from >= 0 ? `Starts the scene at cue ${from + 1} (${scene?.cues[from]?.name}), as if played up to it. Ctrl/⌘ + Enter` : "Ctrl/⌘ + Enter"}
       >
         {busy && <span key={startedAt} ref={wipe} aria-hidden="true" className="pointer-events-none absolute inset-0 origin-left bg-gradient-to-b from-red-500 to-red-600" style={{ transform: "scaleX(0)" }} />}
         <span className="relative flex items-center justify-center gap-2">
-          <Play className="size-4 shrink-0 fill-current" /> Take Live
+          <Play className="size-4 shrink-0 fill-current" /> {from >= 0 ? `Take from cue ${from + 1}` : isLiveAlready ? "Re-take Live" : "Take Live"}
         </span>
       </Button>
       <Button
@@ -502,14 +511,46 @@ function ActionIcons({ actions }: { actions: CueAction[] }) {
   );
 }
 
+/**
+ * Clicks on these keep the cue picked to take from: the cue rows, the TAKE controls, their menus (a menu opened
+ * anywhere else already cleared it when its trigger was clicked), the list's scrollbar.
+ */
+const KEEPS_TAKE_FROM = "[data-take-from-keep],[data-slot=select-content],[data-radix-popper-content-wrapper],[data-slot=scroll-area-scrollbar]";
+
+/**
+ * The cue picked in the preview cue list for TAKE to start from. A choice in this window only: it goes when the
+ * operator clicks anywhere else, when another scene comes up in the preview, and when Show mode closes.
+ */
+function useTakeFromPick(target: Target, sceneId: string | undefined) {
+  const pick = useTakeFrom((s) => s.pick);
+  const picked = target === "preview" && pick && pick.sceneId === sceneId ? pick.cueId : null;
+  useEffect(() => () => pickTakeFrom("", null), []);
+  useEffect(() => {
+    const p = useTakeFrom.getState().pick;
+    if (p && (target !== "preview" || p.sceneId !== sceneId)) pickTakeFrom("", null);
+  }, [target, sceneId]);
+  useEffect(() => {
+    if (!picked) return;
+    const onDown = (e: PointerEvent) => {
+      const el = e.target instanceof Element ? e.target : null;
+      if (!el?.closest(KEEPS_TAKE_FROM)) pickTakeFrom("", null);
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    return () => document.removeEventListener("pointerdown", onDown, true);
+  }, [picked]);
+  return picked;
+}
+
 function CueList() {
   const { target, rt } = useControlTarget();
   const [tab, setTab] = useState<"cues" | "media">("cues");
   const mediaDrop = useSceneMediaDrop();
+  const picked = useTakeFromPick(target, rt?.scene.id);
   // No clock here: the rows change only with the runtime (fired cues, pointer), which re-renders this already.
   if (!rt) return null;
   const cues = rt.scene.cues;
   const live = target === "program";
+  const pickedIndex = picked ? cues.findIndex((c) => c.id === picked) : -1;
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-3 py-2">
@@ -528,9 +569,19 @@ function CueList() {
             </button>
           ))}
         </div>
-        <Tip label={live ? "These cues fire on the live wall" : "These cues fire in the preview only"}>
+        <Tip label={live ? "These cues fire on the live wall" : "These cues fire in the preview only. Click a cue to TAKE the scene from it."}>
           <span className={cn("size-2.5 shrink-0 rounded-full", live ? "bg-live" : "bg-preview")} />
         </Tip>
+        {pickedIndex >= 0 && (
+          <Tip label="TAKE starts the scene at this cue, as if it had played up to it. Click it again, or anywhere else, to take from the top.">
+            <span data-take-from-keep className="flex items-center gap-1 rounded-full bg-live/15 py-0.5 pl-2 pr-1 font-key text-[11.5px] font-bold text-live">
+              TAKE from cue {pickedIndex + 1}
+              <button aria-label="Take from the top" className="rounded-full p-0.5 hover:bg-live/20" onClick={() => pickTakeFrom("", null)}>
+                <X className="size-3" />
+              </button>
+            </span>
+          </Tip>
+        )}
         <div className="ml-auto flex items-center gap-1">
           <CueButtons target={target} />
         </div>
@@ -543,23 +594,30 @@ function CueList() {
             {cues.map((c, i) => {
               const done = i < rt.cuePointer || !!rt.fired?.includes(c.id);
               const next = i === rt.cuePointer;
+              const isPicked = i === pickedIndex;
               // Keyed by cue, not button: after the first click the same spot shows the "go back" button.
               const fire = () => firstPress(`fire:${target}:${c.id}`) && cueControl.fire(target, i);
               return (
                 <li
                   key={c.id}
+                  data-take-from-keep={live ? undefined : ""}
                   className={cn(
                     "group relative flex items-center gap-3 overflow-hidden rounded-lg border py-2 pl-3 pr-2 transition-colors",
                     next ? (live ? "border-live/60 bg-live/[0.08]" : "border-preview/60 bg-preview/[0.07]") : "border-border bg-card/60 hover:bg-card",
+                    !live && "cursor-pointer",
+                    isPicked && "border-live bg-live/[0.12] ring-2 ring-live ring-inset",
                   )}
+                  // Preview cues: a click picks this cue for TAKE to start from (again: back to the top). Not its buttons.
+                  onClick={live ? undefined : (e) => !(e.target instanceof Element && e.target.closest("button")) && pickTakeFrom(rt.scene.id, isPicked ? null : c.id)}
                   // Not when the double-click was on this cue's fire button (it may have swapped under the pointer).
                   onDoubleClick={() => !pressedRecently(`fire:${target}:${c.id}`) && cueControl.set(target, i)}
                 >
                   {next && <span className={cn("absolute inset-y-0 left-0 w-1", live ? "bg-live" : "bg-preview")} />}
-                  <span className={cn("w-7 shrink-0 text-right font-key text-[20px] font-bold leading-none tabular", next ? (live ? "text-live" : "text-preview") : "text-muted-foreground/70", done && "opacity-45")}>{i + 1}</span>
+                  <span className={cn("w-7 shrink-0 text-right font-key text-[20px] font-bold leading-none tabular", next ? (live ? "text-live" : "text-preview") : "text-muted-foreground/70", done && !isPicked && "opacity-45", isPicked && "text-live")}>{i + 1}</span>
                   {/* A passed cue is dimmed but its button is not: it goes back to it. */}
-                  <div className={cn("min-w-0 flex-1", done && "opacity-45")}>
+                  <div className={cn("min-w-0 flex-1", done && !isPicked && "opacity-45")}>
                     <div className="flex items-center gap-2">
+                      {isPicked && <span className="shrink-0 rounded bg-live px-1.5 py-px font-key text-[10.5px] font-bold tracking-wider text-white">TAKE FROM HERE</span>}
                       {c.fire && c.fire.mode !== "go" && (
                         <Tip label="Fires by itself (GO fires it early)">
                           <span className="shrink-0 rounded border border-armed/50 bg-armed/15 px-1.5 py-px font-key text-[10.5px] font-bold tracking-wider text-armed">AUTO</span>

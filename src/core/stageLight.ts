@@ -21,6 +21,8 @@ type StageLightCommand =
   | { type: "stagelight"; op: "back" }
   /** stop = fade to dark; clear = release manual changes back to the cue. fade in seconds, null = StageLight's default. */
   | { type: "stagelight"; op: "stop" | "clear"; fade: number | null }
+  /** Release only the cues running from one page (their looks and effects); other pages keep running. fade null = StageLight's default (1.5 s), 0 = cut. */
+  | { type: "stagelight"; op: "releasePage"; page: string; fade: number | null }
   | { type: "stagelight"; op: "blackout"; on: boolean }
   /** Master level 0..1. */
   | { type: "stagelight"; op: "master"; level: number }
@@ -66,6 +68,7 @@ export const STAGELIGHT_OPS: { op: StageLightOp; label: string }[] = [
   { op: "trigger", label: "Named trigger" },
   { op: "back", label: "Back" },
   { op: "stop", label: "Stop (fade out)" },
+  { op: "releasePage", label: "Release page" },
   { op: "clear", label: "Clear" },
   { op: "blackout", label: "Blackout" },
   { op: "master", label: "Master level" },
@@ -84,6 +87,8 @@ export function defaultStageLightMessage(op: StageLightOp = "go"): StageLightMes
     case "stop":
     case "clear":
       return { type: "stagelight", op, fade: null };
+    case "releasePage":
+      return { type: "stagelight", op, page: "", fade: 0 };
     case "blackout":
       return { type: "stagelight", op, on: true };
     case "master":
@@ -129,6 +134,8 @@ export function stageLightOsc(m: StageLightMessage): { address: string; args: Os
     case "stop":
     case "clear":
       return { address: `/stagelight/${m.op}`, args: fade(m.fade) };
+    case "releasePage":
+      return { address: "/stagelight/page/release", args: [s(need(m.page, "page")), ...fade(m.fade)] };
     case "blackout":
       return { address: "/stagelight/blackout", args: [i(m.on ? 1 : 0)] };
     case "master":
@@ -170,6 +177,8 @@ export function describeStageLight(m: StageLightMessage, c?: StageLightCatalog |
       return `StageLight Stop${fd(m.fade)}`;
     case "clear":
       return `StageLight Clear${fd(m.fade)}`;
+    case "releasePage":
+      return `StageLight release ${named ?? q(m.page.trim())}${fd(m.fade)}`;
     case "blackout":
       return `StageLight blackout ${m.on ? "on" : "off"}`;
     case "master":
@@ -193,7 +202,7 @@ const MIRROR_NAME = /^(scene|cue)\.[\d.]+$/;
 // ---------------------------------------------------------------- replies
 
 export type StageLightReply =
-  | { kind: "hello"; app: string; version: string; armed: boolean | null; page: string; cue: string; /** null = a StageLight without the catalog (before 0.3). */ catalogRevision: number | null }
+  | { kind: "hello"; app: string; version: string; armed: boolean | null; page: string; cue: string; /** null = a StageLight without the catalog (before 0.3). */ catalogRevision: number | null; /** 7th arg: StageLight's operator took over and it ignores remote show commands (ours too). */ manualTakeover: boolean }
   | { kind: "catalogBegin"; revision: number; pages: number; triggers: number; library: number }
   | { kind: "catalogPage"; id: string; name: string; number: number; cues: number; color: string }
   | { kind: "catalogCue"; pageId: string; number: number; entryId: string; name: string; follow: "manual" | "auto"; fade: number }
@@ -213,7 +222,7 @@ export function parseStageLightReply(address: string, args: (number | string | b
   switch (address) {
     case "/stagelight/hello":
       // A target test sends just "StageLight" "test".
-      return { kind: "hello", app: t(0), version: t(1), armed: args.length > 2 ? n(2) === 1 : null, page: t(3), cue: t(4), catalogRevision: args.length > 5 && Number.isFinite(n(5)) ? n(5) : null };
+      return { kind: "hello", app: t(0), version: t(1), armed: args.length > 2 ? n(2) === 1 : null, page: t(3), cue: t(4), catalogRevision: args.length > 5 && Number.isFinite(n(5)) ? n(5) : null, manualTakeover: args.length > 6 && n(6) === 1 };
     case "/stagelight/catalog/begin":
       return { kind: "catalogBegin", revision: n(0), pages: n(1), triggers: n(2), library: n(3) };
     case "/stagelight/catalog/page":
@@ -334,6 +343,11 @@ export function stageLightTarget(m: StageLightMessage, c: StageLightCatalog | nu
       const e = findCatalogCue(p, m.cue);
       return e ? { text: `${p.name} · ${e.number} ${e.name}`.trim(), missing: null } : { text: m.label ?? null, missing: `cue "${m.cue}" is not on ${p.name}` };
     }
+    case "releasePage": {
+      if (!m.page.trim()) return { text: null, missing: null };
+      const p = findCatalogPage(c, m.page);
+      return p ? { text: p.name, missing: null } : { text: m.label ?? null, missing: `page "${m.page}" is not in StageLight` };
+    }
     case "trigger": {
       if (!m.name.trim()) return { text: null, missing: null };
       const t = findCatalogTrigger(c, m.name);
@@ -364,6 +378,10 @@ export function resolveWithCatalog(m: StageLightMessage, c: StageLightCatalog | 
       const e = findCatalogCue(p, m.cue);
       return e ? { ...m, page: p.id, cue: e.entryId, label: `${p.name} · ${e.number} ${e.name}`.trim() } : { ...m, page: p.id };
     }
+    case "releasePage": {
+      const p = findCatalogPage(c, m.page);
+      return p ? { ...m, page: p.id, label: p.name } : m;
+    }
     case "trigger": {
       const t = findCatalogTrigger(c, m.name);
       return t ? { ...m, name: t.id, label: t.name } : m;
@@ -378,7 +396,7 @@ export function resolveWithCatalog(m: StageLightMessage, c: StageLightCatalog | 
 
 // ---------------------------------------------------------------- agents
 
-const OP_ALIASES: Record<string, StageLightOp> = { "go/cue": "goCue", "go.cue": "goCue", gocue: "goCue", cue: "goCue", next: "go" };
+const OP_ALIASES: Record<string, StageLightOp> = { "go/cue": "goCue", "go.cue": "goCue", gocue: "goCue", cue: "goCue", next: "go", release: "releasePage", "page.release": "releasePage", releasepage: "releasePage" };
 const text = (v: unknown) => (typeof v === "number" ? String(v) : typeof v === "string" ? v.trim() : "");
 const optFade = (v: unknown): number | null => (v === null || v === undefined || v === "" ? null : Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : null);
 
@@ -390,7 +408,7 @@ const optFade = (v: unknown): number | null => (v === null || v === undefined ||
 export function normalizeStageLight(raw: Record<string, unknown>): StageLightMessage {
   const op = (OP_ALIASES[String(raw.op ?? "").toLowerCase()] ?? raw.op) as StageLightOp;
   const shapes =
-    'Shapes: {type:"stagelight", op:"go", page:""} | {op:"goCue", page, cue} | {op:"trigger", name} | {op:"back"} | {op:"stop"|"clear", fade?} | {op:"blackout", on} | {op:"master", level 0..1} | {op:"play", cue, fade?} | {op:"ledwall", media}';
+    'Shapes: {type:"stagelight", op:"go", page:""} | {op:"goCue", page, cue} | {op:"trigger", name} | {op:"back"} | {op:"stop"|"clear", fade?} | {op:"releasePage", page, fade?} | {op:"blackout", on} | {op:"master", level 0..1} | {op:"play", cue, fade?} | {op:"ledwall", media}';
   if (!STAGELIGHT_OPS.some((o) => o.op === op)) throw new Error(`Unknown StageLight op "${String(raw.op)}". ${shapes}`);
   let m: StageLightMessage;
   switch (op) {
@@ -406,6 +424,9 @@ export function normalizeStageLight(raw: Record<string, unknown>): StageLightMes
     case "stop":
     case "clear":
       m = { type: "stagelight", op, fade: optFade(raw.fade) };
+      break;
+    case "releasePage":
+      m = { type: "stagelight", op, page: text(raw.page ?? raw.id), fade: optFade(raw.fade) };
       break;
     case "blackout":
       m = { type: "stagelight", op, on: !(raw.on === false || raw.on === 0 || raw.on === "0" || raw.on === "off" || raw.on === "false") };

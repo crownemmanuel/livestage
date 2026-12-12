@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { cn } from "@/lib/utils";
 import { liveAudioSources, type MixSource } from "@/engine/mixer";
+import { METER_FLOOR_DB, meterLevel, requestMeters, useMeters } from "@/engine/meters";
 import { useShow } from "@/store/show";
 import { useProject } from "@/store/project";
 import { InfoTip } from "../kit";
@@ -45,6 +46,14 @@ export function MixerPanel() {
     return () => clearTimeout(h);
   }, [confirmReset]);
   const sources = liveAudioSources();
+  // Meters run only while this panel is open with something playing (engine/meters.ts).
+  const metering = open && sources.length > 0;
+  useEffect(() => {
+    if (!metering) return;
+    requestMeters();
+    const h = setInterval(requestMeters, 1500);
+    return () => clearInterval(h);
+  }, [metering]);
   const trimmed = Object.keys(useShow.getState().program.mix ?? {}).length > 0;
   const setMix = useShow.getState().setMix;
   const chase = useProject((s) => s.project.chaseMusic !== false);
@@ -123,6 +132,7 @@ export function MixerPanel() {
                     <span className="truncate" title={src.name}>{src.name}</span>
                   </div>
                   <Slider className="mt-1" value={[src.level]} min={0} max={1} step={0.01} onValueChange={(v) => setMix(src.key, v[0])} />
+                  <SignalMeter sourceKey={src.key} />
                 </div>
                 <span className={cn("text-right text-[12px] tabular", src.level < 1 ? "text-foreground" : "text-muted-foreground")}>{Math.round(src.level * 100)}%</span>
               </div>
@@ -131,5 +141,35 @@ export function MixerPanel() {
         </div>
       )}
     </section>
+  );
+}
+
+/** Where a level sits on the meter: −60 dBFS at the left, 0 dBFS at the right, even in dB. */
+const meterPos = (db: number) => Math.min(1, Math.max(0, (db - METER_FLOOR_DB) / -METER_FLOOR_DB));
+/** How long the peak mark stays before it falls back to the signal (ms). */
+const PEAK_HOLD_MS = 1500;
+
+/**
+ * The signal of one source as it leaves its fader: green, amber from −12 dBFS, red from −3 dBFS, with the
+ * loudest moment of the last second and a half marked. Nothing is drawn for a source that is not metered
+ * (video on the platform player), so silence is never shown for a sound that is in fact playing.
+ */
+function SignalMeter({ sourceKey }: { sourceKey: string }) {
+  const db = useMeters((m) => meterLevel(m, sourceKey));
+  const peak = useRef<{ db: number; at: number } | null>(null);
+  if (db === null) return null;
+  const t = Date.now();
+  if (!peak.current || db >= peak.current.db || t - peak.current.at > PEAK_HOLD_MS) peak.current = { db, at: t };
+  const level = meterPos(db);
+  const hold = meterPos(peak.current.db);
+  const label = db <= METER_FLOOR_DB ? "Signal: silent" : `Signal: ${db.toFixed(1)} dBFS (peak ${peak.current.db.toFixed(1)}), after the fader`;
+  return (
+    <div className="relative mt-1 h-1.5 overflow-hidden rounded-full bg-black/40" title={label} role="meter" aria-label={label} aria-valuemin={METER_FLOOR_DB} aria-valuemax={0} aria-valuenow={Math.max(METER_FLOOR_DB, db)}>
+      <div
+        className="absolute inset-0 bg-[linear-gradient(to_right,#22c55e_0%,#22c55e_80%,#f59e0b_80%,#f59e0b_95%,#ef4444_95%)] transition-[clip-path] duration-75 ease-linear"
+        style={{ clipPath: `inset(0 ${(1 - level) * 100}% 0 0)` }}
+      />
+      {hold > 0 && <div className="absolute inset-y-0 w-0.5 bg-white/80" style={{ left: `calc(${hold * 100}% - 2px)` }} />}
+    </div>
   );
 }

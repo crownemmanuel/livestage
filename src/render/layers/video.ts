@@ -54,6 +54,11 @@ export function isPackedTexture(tex: THREE.Texture | null | undefined): boolean 
 }
 
 /** Width / height of the picture a video shows: an alpha-packed file is twice as tall as its picture. */
+/** It has a decoded frame to show (a <video> that has painted one, or the WebCodecs player holding one). */
+export function videoHasPicture(h: VideoHandle): boolean {
+  return h.video.readyState >= 2 && (h.engine === "webcodecs" || h.framed);
+}
+
 export function videoAspect(h: VideoHandle): number {
   const v = h.video;
   return (v.videoWidth / Math.max(1, v.videoHeight)) * (h.packed ? 2 : 1);
@@ -440,6 +445,8 @@ export interface SyncWant {
   volume: number;
   /** Sound for this computer only (the preview): stays on its default output, never the show's (engine/audioOutput.ts). */
   local?: boolean;
+  /** Mixer key of this sound (a component id), so the live mixer can meter it (WebCodecs player only). */
+  meter?: string;
   /** Scrub backwards by seeking (browsers cannot play at negative rates). */
   reverse?: boolean;
   /**

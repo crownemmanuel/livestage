@@ -215,7 +215,7 @@ export interface ImportResult {
   failed: { key: string; error: string }[];
   /** Assets whose file is not in the package. */
   missing: string[];
-  /** Development build: bundled media in this computer's public/ folder that differs from the incoming file (kept). */
+  /** Media this computer keeps its own copy of (its workspace, or public/ in a development build) that differs from the incoming file. */
   keptOwnDiffering: string[];
 }
 
@@ -243,13 +243,17 @@ export async function importPackage(local: Project, pkg: IncomingPackage, opts: 
   const inPackage = new Map(pkg.manifest.files.map((f) => [f.key, f]));
   // The build computer's own media (public/ in a development build) is never replaced by a copy.
   const own = await bundledOnDisk(merged.assets.flatMap((a) => [a.url, a.macUrl]));
+  // A file this computer has in its own workspace (by `rel`) is what the show plays here: never fetched again.
+  const ws = await workspaceFiles(merged.assets, { id: merged.project.lineage?.showId ?? pkg.manifest.showId, name: merged.project.name }).catch(() => new Map<string, string>());
+  const inWorkspace = new Map<string, string>();
   const keys = new Set<string>();
   const kept = new Set<string>();
   const missing: string[] = [];
   for (const a of merged.assets) {
-    for (const [k, url] of [[a.file, a.url], [a.macFile, a.macUrl]] as const) {
+    for (const [k, url, rel] of [[a.file, a.url, a.rel], [a.macFile, a.macUrl, a.macRel]] as const) {
       if (!k) continue;
       if (url && own.has(url)) kept.add(k);
+      else if (rel && ws.has(rel) && inPackage.has(k)) inWorkspace.set(k, ws.get(rel)!);
       else if (inPackage.has(k)) keys.add(k);
       else if (!isBundled(url)) missing.push(a.name);
     }
@@ -260,6 +264,14 @@ export async function importPackage(local: Project, pkg: IncomingPackage, opts: 
   if (check.length) {
     const own = await invoke<(PackageFile | null)[]>("cloud_hash_sources", { files: check.map((k) => ({ key: k, bundled: `/${k}` })) });
     check.forEach((k, i) => own[i] && own[i]!.sha256 !== inPackage.get(k)!.sha256 && differ.push(k));
+  }
+  if (inWorkspace.size) {
+    const wsKeys = [...inWorkspace.keys()];
+    const own = await invoke<(PackageFile | null)[]>("cloud_hash_sources", { files: wsKeys.map((k) => ({ key: k, path: inWorkspace.get(k) })) });
+    wsKeys.forEach((k, i) => {
+      kept.add(k);
+      if (own[i] && own[i]!.sha256 !== inPackage.get(k)!.sha256) differ.push(k);
+    });
   }
   const files = [...keys].map((k) => ({ key: k, sha256: inPackage.get(k)!.sha256 }));
   const res = !files.length

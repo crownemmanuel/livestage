@@ -1,9 +1,10 @@
 import { lazy, Suspense, useEffect } from "react";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { startProgramAudio, unlockAudio } from "@/engine/audio";
+import { startMeters } from "@/engine/meters";
 import { learnSoundLengths } from "@/engine/musicChase";
 import { startAudioRouting } from "@/engine/audioOutput";
-import { cancelPending, cueControl, restoreLiveState, startOperatorServices, takeScene } from "@/engine/operator";
+import { cancelPending, cueControl, restoreLiveState, startOperatorServices, takeLive } from "@/engine/operator";
 import { toggleHoldFor } from "@/engine/transport";
 import { useProject } from "@/store/project";
 import { useShow } from "@/store/show";
@@ -15,6 +16,7 @@ import { ErrorBoundary, installGlobalErrorLog } from "@/ui/ErrorBoundary";
 import { preloadPhotoAssets } from "@/render/env/photoreal/shared";
 import { startAgentBridge } from "@/agent/bridge";
 import { startUpdateChecks } from "@/engine/updater";
+import { startStageNet } from "@/engine/stageNet";
 import { guardWindowDrops } from "@/ui/mediaDrop";
 
 // Room (see a scene in a photo of the room) loads only when opened: nothing of it runs during a show.
@@ -56,6 +58,8 @@ export function OperatorApp() {
     const stopAgent = startAgentBridge();
     // Installed app only: look for a new version on GitHub (never downloads or installs by itself).
     const stopUpdates = startUpdateChecks();
+    // StageNet: announce LiveStage on the show network and find StageMics / StageLight (read-only).
+    const stopStageNet = startStageNet();
     void useProject
       .getState()
       .load()
@@ -73,6 +77,7 @@ export function OperatorApp() {
     // Just started, the output window may be up and playing without having been heard from yet: wait for its
     // heartbeat before playing (and bringing back) the show's sound here.
     const audioFrom = Date.now() + 4000;
+    const stopMeters = startMeters();
     const stopAudio = startProgramAudio(() => {
       const s = useShow.getState();
       const outputUp = !!s.outputStatus && Date.now() - s.outputSeenAt < 3500;
@@ -112,7 +117,7 @@ export function OperatorApp() {
         // A held key repeats: one press, one take.
         if (e.repeat) return;
         const id = proj.selectedSceneId;
-        if (id && !show.program.transition) void takeScene(id);
+        if (id && !show.program.transition) void takeLive(id);
       } else if (e.code === "KeyG" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) {
         // Same as the cue list's GO next: the live scene when it is selected, otherwise the preview.
         const live = show.program.runtime;
@@ -149,7 +154,9 @@ export function OperatorApp() {
       stopServices();
       stopAgent();
       stopUpdates();
+      stopStageNet();
       stopAudio();
+      stopMeters();
       stopRouting();
       unsub();
       window.removeEventListener("keydown", onKeyCapture, true);

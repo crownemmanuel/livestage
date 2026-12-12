@@ -5,6 +5,7 @@ mod fonts;
 mod io;
 mod media;
 mod package;
+mod stagenet;
 mod streamdeck;
 mod workspace;
 
@@ -134,6 +135,7 @@ pub fn run() {
         .manage(streamdeck::StreamDeckState::default())
         .manage(dlive::DliveState::default())
         .manage(package::HashCache::default())
+        .manage(stagenet::StageNetState::default())
         .invoke_handler(tauri::generate_handler![
             ensure_output_window,
             io::midi_ports,
@@ -170,7 +172,11 @@ pub fn run() {
             audio::audio_outputs,
             audio::audio_output_route,
             audio::audio_output_restore,
-            audio::audio_asio_drivers
+            audio::audio_asio_drivers,
+            stagenet::stagenet_start,
+            stagenet::stagenet_send,
+            stagenet::stagenet_broadcast,
+            stagenet::stagenet_interfaces
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {

@@ -74,11 +74,13 @@ Settings → *StageMics (dLive)*: switch on *Send to StageMics*, its IP address 
 
 Add them like a lighting action: Build → Cues → *Add action* → **StageMics (dLive)**, or in a time marker's *Send* editor pick *StageMics (dLive)*. Every editor has a **Test** button that sends it now and shows exactly the OSC that went out.
 
+**Scenes and cues come from StageMics itself.** StageMics 0.3+ (protocol 2) publishes a catalog: its scenes in running order, the LiveStage scenes each stands for, and every cue with its id and label. LiveStage asks for it whenever StageMics' hello carries a revision it does not hold, and keeps the last one in the show file, so cues can be built while StageMics is off. The *Scene* and *cue* boxes then list StageMics' own scenes and cues ("Q5 Interlude 1: Eli · 12 Scene 10 · The Law Stands") and store StageMics' ids, so renumbering in StageMics breaks nothing. A pick StageMics no longer has shows ⚠. *This scene* still works: StageMics finds the scene standing for the LiveStage scene the cue belongs to. *Type a number…* / *Type a scene id…* remain for anything the catalog does not list. Agents read it with `stagemics_catalog`.
+
 | StageMics command | OSC | Notes |
 | --- | --- | --- |
 | Select scene | `/sound/scene/select s:sceneId` | Shows it on StageMics' screen, changes no mic. *This scene* = the scene the cue or marker belongs to. |
 | Activate scene | `/sound/scene/activate s:sceneId` | Selects it and applies its first cue. |
-| Go to cue | `/sound/cue/go s:sceneId i:cue` | Applies exactly that cue (1-based). |
+| Go to cue | `/sound/cue/go s:sceneId s:cueId` (or `i:cue`) | Applies exactly that cue. Picked from the catalog it goes by StageMics' cue id, which stays right when cues are added or moved; a typed number is the cue's position (1-based), and is what goes to a StageMics before protocol 2. |
 | Next cue | `/sound/cue/next` | |
 | End scene | `/sound/scene/end` | Mutes every mic of the active scene. |
 | Mic live / muted | `/sound/mic s:who i:1/0` | `who` = the mic number or the character's name. |
@@ -131,6 +133,7 @@ Build → Cues → *Add action* → **StageLight**, or in a time marker's *Send 
 | Named trigger | `/stagelight/trigger s:name` | **Recommended.** The name (`lion.leap`, `chorus`) is mapped to an action inside StageLight, so the lighting operator can renumber or remap without touching the show here. |
 | Back | `/stagelight/back` | Previous cue on the running page. |
 | Stop | `/stagelight/stop [f:fade]` | Fade to dark; empty fade = StageLight's default (1.5 s). |
+| Release page | `/stagelight/page/release s:page [f:fade]` | Release only the cues running from that page (looks and effects); other pages keep running. 0 = cut. Needs a StageLight with page release. |
 | Clear | `/stagelight/clear [f:fade]` | Release manual changes back to the cue. |
 | Blackout | `/stagelight/blackout i:1\|0` | On / off. |
 | Master | `/stagelight/master f:0..1` | The editor takes a percentage. |

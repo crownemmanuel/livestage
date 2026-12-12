@@ -707,7 +707,17 @@ function ProceduralForm({ c, up }: { c: ProceduralComponent; up: Updater<Procedu
       )}
       {c.element === "birds" && <ColorField label="Colour" value={c.color ?? "#1b1a1d"} onChange={(v) => up((x) => (x.color = v))} />}
       {c.element === "birds" && <SliderField label="Sky haze" value={c.haze ?? 0.35} min={0} max={1} step={0.05} onChange={(v) => up((x) => (x.haze = v))} />}
-      <SliderField label="Fade" value={c.fade} min={0} max={10} step={0.1} unit="s" onChange={(v) => up((x) => (x.fade = v))} />
+      {c.element === "birds" && <SliderField label="Size" value={c.size ?? 1} min={0.3} max={4} step={0.1} onChange={(v) => up((x) => (x.size = v))} />}
+      {c.element === "birds" && <SliderField label="Speed" value={c.speed ?? 1} min={0.1} max={2} step={0.05} onChange={(v) => up((x) => (x.speed = v))} />}
+      {c.element === "birds" && (
+        <SelectField<"fade" | "fly">
+          label="Entrance"
+          value={c.enter ?? "fade"}
+          onChange={(v) => up((x) => (x.enter = v))}
+          options={[{ value: "fade", label: "Fade in place" }, { value: "fly", label: "Fly in from above" }]}
+        />
+      )}
+      <SliderField label={c.element === "birds" && c.enter === "fly" ? "Entrance time" : "Fade"} value={c.fade} min={0} max={10} step={0.1} unit="s" onChange={(v) => up((x) => (x.fade = v))} />
     </Section>
   );
 }
@@ -742,6 +752,7 @@ function ClipActorForm({ c, up }: { c: ClipActorComponent; up: Updater<ClipActor
         <p className="-mt-1 pl-[104px] text-[10.5px] text-muted-foreground">Keep equal to the plate's vertical framing.</p>
         <SliderField label="Crossfade (s)" value={c.crossfade ?? 0} min={0} max={3} step={0.1} onChange={(v) => up((x) => (x.crossfade = v))} />
         <p className="-mt-1 pl-[104px] text-[10.5px] text-muted-foreground">0 = hard cut. Softens joins between clips that don't match exactly.</p>
+        <SliderField label="Brightness" value={c.brightness ?? 1} min={0} max={2} step={0.05} onChange={(v) => up((x) => (x.brightness = v))} />
         <SwitchField label="Muted" value={c.muted} onChange={(v) => up((x) => (x.muted = v))} />
       </Section>
       <Section title="Layout (cut-out clips)">

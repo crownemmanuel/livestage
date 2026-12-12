@@ -8,7 +8,7 @@
 // directly with type stripping. When a feature is added to the app, add or extend a command here
 // and its handler, then bump AGENT_SPEC_VERSION (see AGENTS.md).
 
-export const AGENT_SPEC_VERSION = 43;
+export const AGENT_SPEC_VERSION = 48;
 
 /** Default local port of the bridge between the MCP server and the operator window. */
 export const AGENT_PORT = 1431;
@@ -132,6 +132,17 @@ export const AGENT_COMMANDS = {
       "What StageLight has, to pick from: pages with their cue lists (number, entryId, name, auto-follow), named triggers (id, name, what each does) and library cues, as last read from StageLight (StageLight 0.3+; kept in the show file, so it also works while StageLight is off). StageLight messages given to cue_add, cue_update, markers, run_action, io_send and stagelight_send may name pages, cues, triggers and library cues by name or number: they are stored as these IDs, with the names in `label`. refresh = ask StageLight again first (it only asks; nothing changes on the desk).",
     params: args({ refresh: bool("Re-read the catalog from StageLight before answering.") }),
   },
+  network_peers: {
+    readOnly: true,
+    description:
+      "StageNet, the show network's discovery (UDP 1449): what this LiveStage announces (name, addresses, ctl port, show, show machine = output window open, links to StageMics and StageLight with ok true/false/null) and every app it hears (StageMics, StageLight, other LiveStage): id, app, name, computer, ip, version, ports (osc, http, remote), protocols, open show, showMachine, busy, status, its links and how many seconds ago it was heard; manual = added by address. Also the addresses asked by hand and the last time an app read the running order. Sends nothing. Desktop app only.",
+    params: args({}),
+  },
+  network_test: {
+    readOnly: true,
+    description: "Ping an app StageNet has seen (its ctl port) and return the round trip in ms with its app and version. Discovery only: it changes nothing on that app, its desk or its lights.",
+    params: args({ peer: str("The peer's id from network_peers, its name, its ip, or ip:ctl."), timeoutMs: int("How long to wait for the pong (default 1500).") }, ["peer"]),
+  },
   list_store_actions: {
     readOnly: true,
     description: "Names of the raw store actions `call_action` can invoke (project store and show store), for features without a dedicated tool.",
@@ -145,8 +156,9 @@ export const AGENT_COMMANDS = {
   },
   take: {
     live: true,
-    description: "TAKE a scene LIVE onto the wall with its own transition, or the one given. Pending delayed actions of the old scene are cancelled.",
-    params: args({ scene: sceneRef, transition }, ["scene"]),
+    description:
+      "TAKE a scene LIVE onto the wall with its own transition, or the one given. Pending delayed actions of the old scene are cancelled. fromCue: start the scene at that cue instead of the top (recovery, or a rehearsal jump), as Show mode's TAKE does with a cue picked in the preview cue list: the scene comes up as it would look having played to that cue (every cue before it fired at its Build-timeline time, GO cues at their planned hold, their layers, backgrounds, clips and sounds in place; music from earlier scenes chased in), that cue fires as the scene comes up and GO points at the cue after it. The cues before it count as passed (their time, follow and marker cues never fire). Their lights / mics are not replayed one by one: only the state they leave goes out (the last StageLight goCue / stop, blackout, master, LED wall; the last StageMics scene and cue, and mic / voice-effect changes after it; a Hog list's last GO to a set cue or release), unless the cue taken from sets it itself; triggers, GO-next steps, raw OSC / MIDI / MSC, timers, announcements and blackout of skipped cues are not sent. Without fromCue it is a normal TAKE from the top (whatever cue the operator picked in the UI). The result's from says the cue and the scene time it came up at.",
+    params: args({ scene: sceneRef, transition, fromCue: cueRef }, ["scene"]),
   },
   cue: {
     description:
@@ -164,7 +176,7 @@ export const AGENT_COMMANDS = {
   },
   preview_run: {
     description:
-      "Run the show in the PREVIEW, as Build's Run show button does: the scene (default: the one in the preview) starts from its TAKE, GO cues fire by themselves at their planned holds on the timeline, take-scene actions go on to the next scene (carrying music that keeps playing), and a scene that ends without one goes on to the next in running order. Nothing is sent out. on: false stops the run and leaves the preview where it is.",
+      "Run the show in the PREVIEW, as Build's Run show button does: the scene (default: the one in the preview) starts from its TAKE, GO cues fire by themselves at their planned holds on the timeline, take-scene actions go on to the next scene (carrying music that keeps playing), and a scene that ends without one goes on to the next in running order. Nothing is sent out. on: false stops the run and leaves the preview where it is. The run goes on until stopped (the operator sees a Run · Stop chip under the preview, and picking a scene ends it): always stop your run when you are done.",
     params: args({ on: bool("true = start a run, false = stop it."), scene: sceneRef }, ["on"]),
   },
   run_action: {
@@ -245,7 +257,7 @@ export const AGENT_COMMANDS = {
   mixer: {
     live: true,
     description:
-      "Live mixer: list every audio source sounding on the LIVE wall (cue sounds, video with its sound on) with its volume trim, or set one. The trim multiplies the designed volume (1 = as designed, 0 = silent), stays through takes and is saved in the show file as its sound levels (project/mix: the same keys), so it travels with packages and cloud sync and comes back the next time that source plays; reset = true puts every source back (and clears the saved levels). Without source/volume it only reads. `trims` is every saved level, playing or not.",
+      "Live mixer: list every audio source sounding on the LIVE wall (cue sounds, video with its sound on) with its volume trim, or set one. The trim multiplies the designed volume (1 = as designed, 0 = silent), stays through takes and is saved in the show file as its sound levels (project/mix: the same keys), so it travels with packages and cloud sync and comes back the next time that source plays; reset = true puts every source back (and clears the saved levels). Without source/volume it only reads. `trims` is every saved level, playing or not. Each source's `signal` is its peak level right now in dBFS after its fader (what the Live audio panel's meter shows; -120 = silent, null = not metered: video on the platform <video> player, or no reading); reading it switches the meters on for a few seconds in the window that plays the sound.",
     params: args({
       source: str('Mixer key from the list ("sound:<assetId>" or a component id), a sound or component name, or an asset id.'),
       volume: num("Trim 0..1 for that source (1 = as designed)."),
@@ -325,8 +337,13 @@ export const AGENT_COMMANDS = {
   stagemics_status: {
     readOnly: true,
     description:
-      "StageMics (the mic app that owns the dLive sound desk): whether LiveStage's link to it is on, its address, whether it answered recently, its version and desk connection, its active cue and mic states. Nothing is sent.",
+      "StageMics (the mic app that owns the dLive sound desk): whether LiveStage's link to it is on, its address, whether it answered recently, its version and desk connection, its active cue and mic states, and the catalog's state and revision. Nothing is sent.",
     params: args({}),
+  },
+  stagemics_catalog: {
+    description:
+      "What StageMics has, to pick from: its scenes in running order (id, code, name, aliases = the LiveStage scene ids each stands for) with their cues (1-based number, id, label), as last read from StageMics (protocol 2; kept in the show file, so it also works while StageMics is off). StageMics messages given to cue_add, cue_update, markers, run_action and io_send may name a scene by StageMics id, code, name or a LiveStage scene, and a cue by number: with the catalog they are stored as StageMics' scene id and cue id, with the names in `label`. scene = only that StageMics scene. refresh = ask StageMics again first (it only asks; no mic changes).",
+    params: args({ refresh: bool("Re-read the catalog from StageMics before answering."), scene: str("Only this scene: a StageMics scene id, code or name, or a LiveStage scene id it stands for.") }),
   },
   stagelight_link: {
     description:
@@ -358,7 +375,7 @@ export const AGENT_COMMANDS = {
     params: args(
       {
         message: obj(
-          'A StageLight message (type "stagelight" optional): {op: "go", page: ""} next cue ("" = running page) | {op: "goCue", page: "Act 1", cue: "4"} | {op: "trigger", name: "lion.leap"} | {op: "back"} | {op: "stop"|"clear", fade: null} | {op: "blackout", on: true} | {op: "master", level: 0.8} | {op: "play", cue: "Warm wash", fade: null} | {op: "ledwall", media: "off"}. Pages and cues by StageLight name, ID or 1-based number.',
+          'A StageLight message (type "stagelight" optional): {op: "go", page: ""} next cue ("" = running page) | {op: "goCue", page: "Act 1", cue: "4"} | {op: "trigger", name: "lion.leap"} | {op: "back"} | {op: "stop"|"clear", fade: null} | {op: "releasePage", page: "Act 1", fade: 0} (release only the cues running from that page) | {op: "blackout", on: true} | {op: "master", level: 0.8} | {op: "play", cue: "Warm wash", fade: null} | {op: "ledwall", media: "off"}. Pages and cues by StageLight name, ID or 1-based number.',
         ),
       },
       ["message"],
@@ -387,6 +404,7 @@ export const AGENT_COMMANDS = {
       solo: { type: ["array", "string", "null"], items: { type: "string" }, description: "Solo these in the preview (replaces the list): components (id or name) are the only ones seen, with only their own sound; `sound:<assetId or name>` entries are the only cue sounds heard (with no component soloed the picture stays whole). [] or null = everything." },
       muted: { type: ["array", "null"], items: { type: "string" }, description: "Cue sounds silenced in the preview while building (replaces the list): `sound:<assetId>`, an asset id or its name. The show is unchanged." },
       hidden: { type: "array", items: { type: "string" }, description: "Components hidden from the preview (replaces the list)." },
+      takeFrom: { type: ["string", "null"], description: "Show mode: pick a cue of the selected scene (id, exact name or \"#3\") for the operator's TAKE button to start the scene from (it then reads \"Take from 3\"; see take fromCue), or null to take from the top again. A choice in the operator window only, never saved; a TAKE of that scene, a click elsewhere or another scene clears it. The selected scene must not be the live one." },
     }),
   },
   update_live_scene: {

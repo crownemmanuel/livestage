@@ -196,7 +196,7 @@ function ClipQuad({ actor, clip, order, handles, shared }: { actor: ClipActorCom
     if (active) {
       const time = clip.loop ? cur.localT % dur : Math.min(cur.localT, dur - 0.04);
       const vol = actor.volume * mixLevel(actor.id) * videoAudioFade(rt, actor.id, frame.t) * (isOut ? 1 - fadeIn : fadeIn);
-      syncVideo(video, { play: cur.playing && rt.clock.pausedAt === null, time, rate: 1, muted: actor.muted || !audio, local: role === "preview", volume: vol, loop: clip.loop ? dur : undefined }, frame.wall);
+      syncVideo(video, { play: cur.playing && rt.clock.pausedAt === null, time, rate: 1, muted: actor.muted || !audio, local: role === "preview", meter: actor.id, volume: vol, loop: clip.loop ? dur : undefined }, frame.wall);
     } else if (holding) {
       syncVideo(video, { play: false, time: clip.loop ? video.video.currentTime : Math.max(0, dur - 0.04), rate: 1, muted: true, volume: 0 }, frame.wall);
     } else if (near) {
@@ -218,7 +218,8 @@ function ClipQuad({ actor, clip, order, handles, shared }: { actor: ClipActorCom
     // The incoming clip draws over the outgoing one and fades in; the outgoing one stays solid underneath.
     mat.uniforms.opacity.value = isOut || holding ? 1 : fadeIn;
     mesh.renderOrder = 5 + order * 0.01 + (isOut ? 0 : 0.005);
-    mat.uniforms.grade.value.copy(frame.mediaGrade);
+    // Brightness is in picture-signal terms (0.5 = half the signal, as a dimmed render); the shader works in linear light.
+    mat.uniforms.grade.value.copy(frame.mediaGrade).multiplyScalar(Math.pow(Math.max(0, actor.brightness ?? 1), 2.2));
 
     // Frame rectangle: fitted to the plate's aspect and framing so it lines up with the background.
     const aspect = actor.frameAspect > 0 ? actor.frameAspect : videoAspect(video);

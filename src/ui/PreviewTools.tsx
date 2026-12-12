@@ -15,7 +15,7 @@ import { defaultActorLayout } from "@/core/factories";
 import type { Asset, Framing, MediaMarker, Scene, SceneComponent, SceneRuntime } from "@/core/types";
 import { fitFrame } from "@/render/layers/MediaLayers";
 import { describeMessage } from "@/engine/io";
-import { previewAtStep } from "@/engine/operator";
+import { previewAtStep, stopRun, useRun } from "@/engine/operator";
 import { hold, knownDuration, mainSource, mediaAssetIds, probeDurations, SCENE_SOURCE, seekSource, videoSources, type Source } from "@/engine/transport";
 import { useProject } from "@/store/project";
 import { soloParts, useShow, type Target } from "@/store/show";
@@ -135,6 +135,26 @@ export function FramingOverlay() {
   );
 }
 
+/**
+ * A rehearsal run is going (Build's "Run show", or an agent's preview_run): GOs press themselves and the
+ * preview moves on to the next scene. Shown wherever the preview is, so it never runs on unseen.
+ */
+function RunChip() {
+  const on = useRun((s) => s.on);
+  if (!on) return null;
+  return (
+    <Button
+      size="xs"
+      variant="outline"
+      className="mr-1 h-5 gap-1 border-preview/60 px-1.5 text-[10.5px] text-preview"
+      title="A rehearsal run is going: GO cues fire by themselves and the preview moves on to the next scene. Stop it to keep the preview on this scene."
+      onClick={stopRun}
+    >
+      <X className="size-3" /> Run · Stop
+    </Button>
+  );
+}
+
 /** Where the zoomed view sits in the full picture. */
 function MiniMap({ f }: { f: Framing }) {
   const w = 1 / f.zoom;
@@ -162,6 +182,7 @@ export function FramingBar() {
   const zoomTo = (z: number) => commitFraming(z === 1 ? NO_FRAMING : { zoom: z, x: f.x, y: f.y });
   return (
     <div className="flex items-center gap-1" title="Framing: drag the preview to reposition, scroll to zoom, double-click to centre. TAKE LIVE starts from this framing.">
+      <RunChip />
       <Scan className="mr-0.5 size-3.5 text-muted-foreground" />
       {ZOOMS.map((z) => (
         <Button key={z} size="xs" variant={Math.abs(f.zoom - z) < 0.01 ? "secondary" : "ghost"} className="h-5 px-1.5 text-[10.5px]" onClick={() => zoomTo(z)}>

@@ -10,7 +10,7 @@ import type { HogKind, HogOp, IoAction, IoMatch, IoMessage, IoSettings } from "@
 import { useProject } from "@/store/project";
 import { useShow } from "@/store/show";
 import { describeSound, formatOsc, soundOsc } from "@/core/soundControl";
-import { handleSoundReply, sendSoundApp, startSoundApp } from "./soundApp";
+import { handleSoundReply, sendSoundApp, soundCatalog, soundProtocol, startSoundApp } from "./soundApp";
 import { describeStageLight } from "@/core/stageLight";
 import { handleStageLightReply, sendStageLight, stageLightCatalog, startStageLight } from "./stageLight";
 
@@ -61,7 +61,7 @@ export function ioLog(dir: IoLogEntry["dir"], text: string) {
 
 // ---------------------------------------------------------------- formatting
 
-export function describeMessage(m: IoMessage): string {
+export function describeMessage(m: IoMessage, ctx?: SendContext): string {
   switch (m.type) {
     case "midi.note":
       return `MIDI note ${m.note} vel ${m.velocity} ch ${m.channel + 1}${m.hold ? ` (${m.hold} ms)` : ""}`;
@@ -79,7 +79,7 @@ export function describeMessage(m: IoMessage): string {
       return `Hog ${HOG_OP_LABEL[m.op]} ${r.name ? `${r.name} (${what})` : what}${hogMaster(m) ? ` + master ${hogMaster(m)} up` : ""}`;
     }
     case "sound":
-      return describeSound(m, soundSceneName);
+      return describeSound(m, soundSceneName, soundCatalog(), ctx?.sceneId ?? null);
     case "stagelight":
       return describeStageLight(m, stageLightCatalog());
   }
@@ -97,7 +97,7 @@ export function soundWire(m: IoMessage, ctx?: SendContext): string[] {
   const io = useProject.getState().project.io;
   try {
     if (m.type === "sound") {
-      const { address, args } = soundOsc(m, contextScene(ctx));
+      const { address, args } = soundOsc(m, contextScene(ctx), soundProtocol());
       return [`${formatOsc(address, args)} → ${io?.sound?.host}:${io?.sound?.port}`];
     }
   } catch (e) {
@@ -574,7 +574,7 @@ export async function sendMessage(msg: IoMessage, ctx?: SendContext): Promise<vo
     if (msg.type === "sound" || msg.type === "stagelight") {
       const wire = msg.type === "sound" ? await sendSoundApp(msg, contextScene(ctx)) : await sendStageLight(msg);
       useIo.setState((s) => ({ counters: { ...s.counters, out: s.counters.out + 1 } }));
-      ioLog("out", `${describeMessage(msg)} [${wire}]`);
+      ioLog("out", `${describeMessage(msg, ctx)} [${wire}]`);
       return;
     }
     if (msg.type === "osc" || msg.type === "hog") {

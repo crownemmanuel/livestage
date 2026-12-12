@@ -15,6 +15,7 @@ import * as THREE from "three";
 import { programAudioContext } from "@/engine/audio";
 import { previewAudioContext } from "@/engine/previewAudio";
 import { soundOut } from "@/engine/speakers";
+import { meterSource, unmeterSource } from "@/engine/meters";
 import type { CodecInfo, CodecStats, FromWorker, LoopSpan, ToWorker } from "./protocol";
 
 /** What a layer reads from its video, the same for a <video> and a WebCodecs player. */
@@ -38,6 +39,8 @@ export interface CodecWant {
   muted: boolean;
   volume: number;
   local?: boolean;
+  /** Mixer key of its sound on the wall, for the live mixer's meter (engine/meters.ts). */
+  meter?: string;
   reverse?: boolean;
   loop?: number;
   segment?: LoopSpan;
@@ -182,7 +185,11 @@ class ClipSound {
   }
 
   /** `T`: unwrapped media time now. */
-  sync(play: boolean, T: number, rate: number, muted: boolean, volume: number, local: boolean, L: LoopSpan | null) {
+  /** Mixer key of the wall's sound for this clip (the live mixer's meter; none for the preview). */
+  private meter: string | undefined;
+
+  sync(play: boolean, T: number, rate: number, muted: boolean, volume: number, local: boolean, L: LoopSpan | null, meter?: string) {
+    this.meter = local ? undefined : meter;
     if (!play || muted || volume < 1e-4 || this.player.info?.sound !== "aac") {
       if (this.voices.length) this.stop();
       return;
@@ -240,11 +247,13 @@ class ClipSound {
     gain.gain.setValueAtTime(0, when);
     gain.gain.linearRampToValueAtTime(volume, when + 0.01);
     src.connect(gain).connect(this.local ? ac.destination : soundOut(ac));
+    if (this.meter) meterSource(this.meter, gain);
     src.start(when, offset);
     if (L) src.stop(when + (L.to - mediaT) / rate + 0.004);
     const v = { src, gain, pass, ctxStart: when, mediaStart: mediaT, rate, volume };
     src.onended = () => {
       this.voices = this.voices.filter((x) => x !== v);
+      unmeterSource(gain);
       gain.disconnect();
     };
     this.voices.push(v);
@@ -555,7 +564,7 @@ export class CodecPlayer {
     if (play && this.cur && off > 1.5 / fps) this.counters.late++;
     if (play && this.cur) this.counters.lagMax = Math.max(this.counters.lagMax, off);
     if (import.meta.env.DEV && play && off > 0.2 && this.cur) this.note(`lag ${off.toFixed(3)} T=${T.toFixed(3)} cur=${this.cur?.ts.toFixed(3)} frames=${this.frames.map((x) => x.ts.toFixed(2)).join(",")}`);
-    this.sound.sync(play, T, rate, want.muted, want.volume, !!want.local, L);
+    this.sound.sync(play, T, rate, want.muted, want.volume, !!want.local, L, want.meter);
   }
 
   dispose() {

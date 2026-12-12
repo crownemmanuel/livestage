@@ -169,14 +169,15 @@ function makeBoltGeometry() {
 /**
  * Branching bolt as triangle ribbons in logical canvas pixels, written into `g` (from
  * makeBoltGeometry). The shape is a pure function of the strike seed (every window draws the
- * same bolt): same random sequence and arithmetic as the original Vector2 version.
+ * same bolt): same random sequence and arithmetic as the original Vector2 version. `size` (the
+ * effect's Bolt size, 1 = as designed) scales the bolt's length and thickness.
  */
-function writeBoltGeometry(g: THREE.BufferGeometry, st: LightningStrike, W: number, H: number) {
+function writeBoltGeometry(g: THREE.BufferGeometry, st: LightningStrike, W: number, H: number, size = 1) {
   const r = rng(st.seed);
   const posAttr = g.getAttribute("position") as THREE.BufferAttribute;
   const pos = posAttr.array as Float32Array;
   let v = 0;
-  const s = H / 1080;
+  const s = (H / 1080) * size;
   const ribbon = (pts: Float64Array, count: number, width: number) => {
     for (let i = 0; i < count - 1; i++) {
       const ax = pts[i * 2];
@@ -228,7 +229,7 @@ function writeBoltGeometry(g: THREE.BufferGeometry, st: LightningStrike, W: numb
   const topX = (st.x - 0.5) * W;
   const topY = H / 2 + 10;
   // End around the horizon/hills rather than in the foreground.
-  const trunkLen = H * (0.38 + r() * 0.18);
+  const trunkLen = H * (0.38 + r() * 0.18) * size;
   const trunkN = walk(trunkPts, topX, topY, (r() - 0.5) * 0.4, trunkLen, TRUNK_SEGS);
   ribbon(trunkPts, trunkN, 4.5 * s);
   ribbon(trunkPts, trunkN, 16 * s);
@@ -348,7 +349,7 @@ export function LightningOverlay({ comp, flat }: { comp: EffectComponent; flat: 
         if (!slot) {
           slot = free ?? pool.add();
           slot.id = st.id;
-          writeBoltGeometry(slot.mesh.geometry, st, canvasW, canvasH);
+          writeBoltGeometry(slot.mesh.geometry, st, canvasW, canvasH, clamp(num(comp.params, "size", 1), 0.5, 4));
         }
         slot.seen = stamp;
         slot.mat.uniforms.uIntensity.value = clamp(flashCurve(dt, st.duration) * st.brightness * 1.4, 0, 2);
@@ -370,8 +371,10 @@ export function LightningOverlay({ comp, flat }: { comp: EffectComponent; flat: 
       if (latest) {
         const v = video.video;
         const aspect = v.videoWidth ? v.videoWidth / v.videoHeight : 9 / 16;
-        vidMesh.scale.set(canvasH * aspect, canvasH, 1);
-        vidMesh.position.set((latest.x - 0.5) * canvasW, 0, 0);
+        // Bolt size scales the video from the top edge down (1 = wall height).
+        const size = clamp(num(comp.params, "size", 1), 0.5, 4);
+        vidMesh.scale.set(canvasH * aspect * size, canvasH * size, 1);
+        vidMesh.position.set((latest.x - 0.5) * canvasW, (canvasH - canvasH * size) / 2, 0);
         syncVideo(video, { play: true, time: (frame.t - latest.at) / 1000, rate: 1, muted: true, volume: 0 }, frame.wall);
       } else video.video.pause();
     }

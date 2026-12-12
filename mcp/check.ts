@@ -123,8 +123,12 @@ if (status.error) {
   ok("schema io lists StageMics messages", ["sound"].every((t) => io.json?.io?.outgoing?.some((m: { type: string }) => m.type === t)), io.error ?? "");
   const wv = await call("wall_video");
   ok("wall_video", typeof wv.json?.on === "boolean", wv.error ?? `wall video ${wv.json?.on ? `${wv.json.state}, ${wv.json.viewers} viewers` : "off"}`);
+  const net = await call("network_peers");
+  ok("network_peers", typeof net.json?.running === "boolean" && Array.isArray(net.json?.peers), net.error ?? `${net.json?.running ? `ctl ${net.json.ctl}` : "not running"}, ${net.json?.peers?.length ?? 0} peers`);
   const sl = await call("stagelight_status");
   ok("stagelight_status", typeof sl.json?.enabled === "boolean", sl.error ?? `link ${sl.json?.enabled ? `${sl.json.host}:${sl.json.port}, ${sl.json.reach}` : "off"}`);
+  const smCat = await call("stagemics_catalog");
+  ok("stagemics_catalog", typeof smCat.json?.state === "string", smCat.error ?? (smCat.json?.scenes ? `${smCat.json.scenes.length} StageMics scenes` : smCat.json?.note));
   const slCat = await call("stagelight_catalog");
   ok("stagelight_catalog", typeof slCat.json?.state === "string", slCat.error ?? (slCat.json?.pages ? `${slCat.json.pages.length} pages, ${slCat.json.triggers.length} triggers` : slCat.json?.note));
   const ioSchema = await call("schema", { topic: "io" });
@@ -173,6 +177,11 @@ if (status.error) {
       const pt = await call("patch", { ops: [{ op: "set", path: `project/scenes/${id}/notes`, value: "patched" }] });
       ok("patch", pt.json?.applied === 1, pt.error ?? "");
       ok("select_scene", !(await call("select_scene", { scene: id })).error);
+      // Picking the cue TAKE starts from is window state only (nothing is taken here).
+      const pick = await call("ui", { takeFrom: "#1" });
+      ok("ui takeFrom picks a cue", pick.json?.takeFrom?.index === 0, pick.error ?? "");
+      const unpick = await call("ui", { takeFrom: null });
+      ok("ui takeFrom null clears it", !unpick.error && unpick.json?.takeFrom === null, unpick.error ?? "");
       await new Promise((r) => setTimeout(r, 600));
       const at = await call("preview_time", { seconds: 0.5 });
       ok("preview_time (preview)", at.json?.sceneTime === 0.5, at.error ?? JSON.stringify(at.json?.sceneTime));

@@ -47,14 +47,17 @@ Scene, component, cue, group, timer and asset arguments accept ids or names; sce
 | `screenshot` | Picture of the preview or program monitor (the window must be drawing) |
 | `io_log` | MIDI/OSC/agent log |
 | `playback_log` | Every hitch of the wall picture since it was cleared, with scene and scene time: output frames over 40 ms (`stall`), hard seeks of playing videos (`seek`, with the engine, drift and start-up lag; on WebCodecs a decoder restart), frames a WebCodecs clip drew late (`late`), operator-window hold-ups (`operator`, with the last cue fired). Also the video engine setting. Clear it before a run-through, read it after |
-| `stagemics_status` | StageMics (owns the dLive): link on, address, answering, its version and desk connection, active cue and mic states. Sends nothing |
+| `stagemics_status` | StageMics (owns the dLive): link on, address, answering, its version and desk connection, active cue and mic states, catalog state and revision. Sends nothing |
+| `stagemics_catalog` | StageMics' scenes (id, code, name, the LiveStage scenes each stands for) with their cues (number, id, label), as last read (kept in the show file); `refresh` re-reads it, `scene` narrows it. StageMics messages given to any tool may name scenes and cues loosely: with the catalog they are stored as StageMics' scene and cue ids with a `label` |
 | `stagelight_status` | StageLight link: on, address, mirror, reach (answering / sent / error / off), its hello (version, output armed, running page and cue), last GO announcement, last refusal, catalog state and size. Sends nothing |
 | `stagelight_catalog` | StageLight's pages with cue lists (entry IDs, names, auto-follow), named triggers and library cues, as last read (kept in the show file); `refresh` re-reads it. StageLight messages given to any tool may use names or numbers: they are stored as these IDs with a `label` |
+| `network_peers` | StageNet (UDP 1449, [STAGENET.md](STAGENET.md)): what this LiveStage announces and every StageMics, StageLight and LiveStage it hears (name, computer, ip, version, ports, open show, show machine, status, links with ok), addresses asked by hand, last running-order read. Sends nothing |
+| `network_test` | Ping a peer from `network_peers` (id, name, ip or ip:ctl) over StageNet: round trip in ms, its app and version. Discovery only |
 | `list_store_actions` | Raw store actions for `call_action` |
 | `connections` | Connected app windows; choose desktop or browser |
 | **Run the show** | |
 | `select_scene` | Load a scene in the preview |
-| `take` [LIVE] | TAKE a scene live, optional transition |
+| `take` [LIVE] | TAKE a scene live, optional transition; `fromCue` starts it at a cue (the scene as played up to it, that cue fires, GO on the next; only the lights / mics state the skipped cues leave is sent) |
 | `cue` | GO (also fires a next cue that would fire by itself, early), fire (a cue's Fire now button: rewinds the list to that cue; on a cue already passed, the scene goes back to that cue's moment and plays on), set pointer, and back, skip, repeat (no buttons on screen; agents and MIDI/OSC only), on preview or program. On program, GO or fire during a video transition ends the transition so the cue shows at once |
 | `preview_step` | Preview the scene as it looks after N cues |
 | `preview_time` | Preview the scene as it looks N seconds into its Build timeline (GO cues at their planned holds), held on that frame |
@@ -66,8 +69,8 @@ Scene, component, cue, group, timer and asset arguments accept ids or names; sce
 | `cancel_pending`, `restart_preview` | Pending actions, restart the preview |
 | `blackout`, `standby` [LIVE] | Wall-wide controls |
 | `timer`, `timer_overlay`, `announce` [LIVE] | Show timers, on-screen clock, front-of-house announcements |
-| `mixer` [LIVE] | Live mixer: list what is sounding on the wall (cue sounds, video with sound) and trim one source's volume, or reset all. The trims are the show's sound levels, saved in the show file (`project/mix`) |
-| `music_at` | The cue sounds that would be playing just before a cue fires (or as a scene is taken) had the show run in sequence, and how far into each file: what the music chase starts on a jump. Shows the chase setting (`project/chaseMusic`), the learned GO timings (`project/cueTimings`) and what the live wall plays now |
+| `mixer` [LIVE] | Live mixer: list what is sounding on the wall (cue sounds, video with sound) and trim one source's volume, or reset all. The trims are the show's sound levels, saved in the show file (`project/mix`). Each source's `signal` is its peak level now (dBFS after its fader, as the panel's meter shows) |
+| `music_at` | The cue sounds that would be playing just before a cue fires (or as a scene is taken) had the show run in sequence, and how far into each file: what the music chase starts on a jump. A later scene's sound action for a file still playing from an earlier one carries it on at the new level, so the offset runs on. Shows the chase setting (`project/chaseMusic`), the learned GO timings (`project/cueTimings`) and what the live wall plays now |
 | `audio_output` [LIVE] | List this computer's audio outputs (native CoreAudio devices on the Mac; every Windows playback device through the webview; Dante flagged in both; on Windows `danteNotListed` says when Dante Virtual Soundcard needs switching to WDM mode) and route all of the app's sound to one, or back to the computer default |
 | `fader_controller` [LIVE] | This computer's MIDI fader controller (Donner STARRYCTRL): read or change its setup (ports, pickup, lights, strips = what each fader / knob rides and its Mute / Solo / light controls, buttons = GO, take live, scenes), see each strip now (level, fader position, picked up), learn a control, put back the STARRYCTRL layout, or inject MIDI as if the controller sent it. Per computer, not in the show file |
 | `stream_deck` [LIVE] | This computer's Elgato Stream Deck: read its status and the page shown now as keys (label, state), jump to a page (home, show, sounds, timers) or press a key exactly as on the deck (works without a deck too, on the 15-key layout); turn it off or set the brightness. Show mode and Sounds keys change the live wall and its sound. Per computer, not in the show file |
@@ -77,7 +80,7 @@ Scene, component, cue, group, timer and asset arguments accept ids or names; sce
 | `stagelight_send` [LIVE] | Send one StageLight command now (GO page or cue, named trigger, back, stop, clear, blackout, master, library cue, LED wall) and report the OSC sent and StageLight's answer: a refusal with its reason, or its GO announcement |
 | `io_inject` | Simulate an incoming MIDI/OSC message to test triggers |
 | `output_window` [LIVE] | Open, close or check the audience output |
-| `ui` | Show/Build/Room mode, selected component, solo (one component, or one sound as `sound:<assetId>`), hidden components; in Room mode `roomView` (which room photo) and `roomShow` (an image or video asset on the wall, or the preview). Room photos are `project.roomViews` (schema topic `room`) |
+| `ui` | Show/Build/Room mode, selected component, solo (one component, or one sound as `sound:<assetId>`), hidden components; in Room mode `roomView` (which room photo) and `roomShow` (an image or video asset on the wall, or the preview). Room photos are `project.roomViews` (schema topic `room`); `takeFrom` picks the cue of the selected scene that Show mode's TAKE starts from (null = from the top). `status` → `preview.takeFrom` shows the pick |
 | `update_live_scene` [LIVE] | Push edits onto the running live scene |
 | **Build** | |
 | `scene_create`, `scene_update`, `scene_duplicate`, `scene_delete`, `scene_move`, `scene_group` | Scenes and running order; `scene_update {patch: {skip: true}}` skips a scene in the show (like a hidden slide) |

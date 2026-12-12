@@ -27,6 +27,7 @@ LiveStage is open source. The show we are building (Salvation) shapes the app, b
 
 - **Commit only code and its docs**: the app, the MCP, build tooling, docs about how the app works. A feature the show needs goes in as a general app feature.
 - **Never commit show content**: the show file (it lives in the app's data folder), show media (audio, images, video, cut-outs), generation drafts, prompts and logs, per-show build scripts, the archive, script or cast material. All of it lives in the show's workspace folder (below), never in the repo; `public/media/scenes/` and the `media-src/` folders other than `tools/` are leftovers from before the workspace. Do not stage them, even when a change made them; in a "commit everything" request, leave them out and say so.
+- **The app build never carries a show**: a build copies only the files git tracks under `public/` (the app's own: demo show, announcements, sound library) and stops if git cannot list them or they pass 200 MB (`trackedPublicOnly` in `vite.config.ts`). Show media left in `public/` (the old `public/media/scenes/`) therefore stays out of the app wherever it is built from.
 - **Shows move by the app's own export**: More → Export show package / Import show package, or cloud sync ([docs/SHOW_PACKAGE.md](docs/SHOW_PACKAGE.md)). If a show cannot be fully rebuilt on another computer from a package, fix the export, not the repo.
 
 ## Other house rules

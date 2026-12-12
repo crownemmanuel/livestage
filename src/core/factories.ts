@@ -268,8 +268,20 @@ export function cloneScene(s: Scene, number: number): Scene {
   }
   if (copy.defaultShotId) copy.defaultShotId = idMap.get(copy.defaultShotId) ?? null;
   const remap = (id: string) => idMap.get(id) ?? id;
+  const cueMap = new Map<string, string>();
   for (const cue of copy.cues) {
-    cue.id = uid("cue");
+    const nid = uid("cue");
+    cueMap.set(cue.id, nid);
+    cue.id = nid;
+  }
+  // References inside components: a layer that follows another (hold to move) and media markers that run a cue.
+  for (const c of copy.components) {
+    const d = (c as { drive?: { follow?: string } }).drive;
+    if (d?.follow) d.follow = remap(d.follow);
+    const markers = (c as { media?: { markers?: { cueId?: string | null }[] } }).media?.markers;
+    for (const m of markers ?? []) if (m.cueId) m.cueId = cueMap.get(m.cueId) ?? m.cueId;
+  }
+  for (const cue of copy.cues) {
     for (const a of cue.actions) {
       if ("actorId" in a) a.actorId = remap(a.actorId);
       if ("effectId" in a) a.effectId = remap(a.effectId);
@@ -315,6 +327,7 @@ export function makeClipActor(name = "Video Actor", partial: Partial<ClipActorCo
     restPose: "empty",
     frameAspect: 21 / 9,
     fit: "cover",
+    brightness: 1,
     muted: false,
     volume: 1,
     ...partial,

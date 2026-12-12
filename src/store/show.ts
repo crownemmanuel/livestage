@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { now } from "@/core/clock";
-import { carriedSounds } from "@/core/music";
+import { carriedSounds, chaseOverPlaying } from "@/core/music";
 import { applyCommand, createPoses, createRuntime, reconcileRuntime, type Command } from "@/core/runtime";
 import type { OutputStatus } from "@/core/bus";
 import { defaultOutput } from "@/core/factories";
@@ -69,8 +69,10 @@ interface ShowStore {
   /**
    * Put a scene on the wall. `continues`: see ProgramState.continues (music marked keep playing is carried into
    * the new run's sound list). `chase`: sound events the new run starts with (the music chase, scene-time `at`).
+   * `rebuild`: turns the fresh run (clock, key and sounds set) into the one that goes on the wall, e.g. the scene
+   * already played up to a cue (engine/operator.ts takeScene with fromCue).
    */
-  take(scene: Scene, spec: TransitionSpec, continues?: boolean, chase?: SoundEvent[]): void;
+  take(scene: Scene, spec: TransitionSpec, continues?: boolean, chase?: SoundEvent[], rebuild?: (rt: SceneRuntime) => { rt: SceneRuntime; poses: ActorPoses }): void;
   finishTransition(takeCount: number): void;
   setStandby(on: boolean): void;
   setBlackout(on: boolean, fade?: number): void;
@@ -150,13 +152,17 @@ export const useShow = create<ShowStore>((set, get) => ({
     if (cur) set({ preview: createRuntime(cur.scene), previewPoses: createPoses(cur.scene), previewPosesAt: now() });
   },
 
-  take(scene, spec, continues = false, chase = []) {
+  take(scene, spec, continues = false, chase = [], rebuild) {
     const { program, programPoses } = get();
     const wall = now();
     const startedAt = wall + TAKE_PREROLL_MS;
-    const runtime = createRuntime(scene, startedAt);
+    let runtime = createRuntime(scene, startedAt);
     const carried = continues && !program.standby && !scene.stopCarriedSounds && program.runtime ? carriedSounds(program.runtime, startedAt, wall) : [];
-    runtime.sounds = [...carried, ...chase];
+    // Out of order, music already playing about where the chase wants it carries on rather than starting again.
+    const chased = !continues && !program.standby && program.runtime ? chaseOverPlaying(program.runtime, startedAt, wall, chase) : chase;
+    runtime.sounds = [...carried, ...chased];
+    let poses = createPoses(scene);
+    if (rebuild) ({ rt: runtime, poses } = rebuild(runtime));
     const instant = spec.kind === "cut" || spec.duration <= 0;
     set({
       program: {
@@ -176,7 +182,7 @@ export const useShow = create<ShowStore>((set, get) => ({
         timerOverlay: program.timerOverlay,
         mix: program.mix,
       },
-      programPoses: createPoses(scene),
+      programPoses: poses,
       fromPoses: instant ? null : programPoses,
       posesAt: now(),
       nextTransition: null,

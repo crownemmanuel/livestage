@@ -471,9 +471,21 @@ export async function readCloudVersion(s: CloudSettings, showId: string | undefi
     ...(restore ? { restore: true, supersedes: [...(head?.ancestry ?? []), ...(latest.versionId ? [latest.versionId] : [])] } : {}),
     async copyFiles(files) {
       const out = { copied: [] as string[], skipped: [] as string[], failed: [] as [string, string][] };
+      // Files already in the data folder with the right hash are checked in one pass, so the
+      // progress counts only what is really downloaded.
+      await progress("check", 0, files.length, "checking the media already here");
+      const { appDataDir, join } = await import("@tauri-apps/api/path");
+      const root = await appDataDir();
+      const paths = await Promise.all(files.map((f) => join(root, ...f.key.split("/"))));
+      const have = await invoke<({ sha256: string } | null)[]>("cloud_hash_sources", { files: files.map((f, i) => ({ key: f.key, path: paths[i] })) }).catch(() => files.map(() => null));
+      const todo = files.filter((f, i) => {
+        if (have[i]?.sha256 === f.sha256) out.skipped.push(f.key);
+        else return true;
+        return false;
+      });
       let done = 0;
-      for (const f of files) {
-        await progress("download", done++, files.length, f.key);
+      for (const f of todo) {
+        await progress("download", done++, todo.length, f.key);
         try {
           const r = await withRetry(`Downloading ${f.key}`, async () =>
             invoke<string>("cloud_download", { url: `${endpoints(s).storage}/${enc(`media/${f.sha256}`)}?alt=media`, headers: [await authHeader(s)], key: f.key, sha256: f.sha256 }),
@@ -483,7 +495,7 @@ export async function readCloudVersion(s: CloudSettings, showId: string | undefi
           out.failed.push([f.key, String(e)]);
         }
       }
-      await progress("download", files.length, files.length, "");
+      await progress("download", todo.length, todo.length, "");
       return out;
     },
   };

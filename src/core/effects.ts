@@ -61,9 +61,10 @@ export const EFFECT_DEFS: Record<EffectType, EffectDef> = {
     startLabel: "Strike",
     defaults: {
       brightness: 1,
+      size: 1,
       duration: 0.55,
       thunder: true,
-      thunderDelay: 1.2,
+      thunderDelay: 0,
       thunderVolume: 0.9,
       boltVideoAssetId: "",
       thunderAssetId: "",
@@ -71,6 +72,7 @@ export const EFFECT_DEFS: Record<EffectType, EffectDef> = {
     },
     params: [
       { key: "brightness", label: "Brightness", type: "range", min: 0.1, max: 2, step: 0.05 },
+      { key: "size", label: "Bolt size", type: "range", min: 0.5, max: 4, step: 0.05 },
       { key: "duration", label: "Flash duration", type: "range", min: 0.1, max: 1.5, step: 0.05, unit: "s" },
       { key: "thunder", label: "Thunder sound", type: "bool" },
       { key: "thunderDelay", label: "Thunder delay", type: "range", min: 0, max: 6, step: 0.1, unit: "s" },

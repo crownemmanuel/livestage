@@ -407,6 +407,15 @@ export interface ProceduralComponent extends ComponentBase {
   /** Birds only: silhouette colour (default #1b1a1d) and how far it blends toward the sky colour, 0-1 (default 0.35). */
   color?: string;
   haze?: number;
+  /**
+   * Birds only: how they arrive when shown (and leave when hidden), over `fade` seconds.
+   * "fade" (default) fades them in where they fly; "fly" brings them down from above the frame (and sends them up and out).
+   */
+  enter?: "fade" | "fly";
+  /** Birds only: flight and wingbeat speed, 1 = normal (default), 0.3 = slow and gliding. */
+  speed?: number;
+  /** Birds only: wingspan multiplier, 1 = normal (default). */
+  size?: number;
 }
 
 /** One AI/pre-rendered clip of a video actor, tagged with the pose it starts and ends on. */
@@ -460,6 +469,8 @@ export interface ClipActorComponent extends ComponentBase {
   layout?: ActorLayout;
   /** Seconds the next clip fades in over the one it replaces (0 or absent = hard cut). */
   crossfade?: number;
+  /** Picture brightness, 0..2 (1 = as the file is): 0.5 halves the picture signal, like dimming the render. */
+  brightness?: number;
   muted: boolean;
   volume: number;
 }
@@ -656,6 +667,8 @@ export type CueAction =
       /**
        * Keep playing when the story carries on into another scene (the next scene in the running order, or one
        * this scene's cues take). A retake or a jump fades it out. Default: the sound fades out when the scene changes.
+       * A later scene's sound action for the same file, while it is still playing, does not restart it: the sound
+       * carries on where it is and glides to the new volume (and level changes) over that action's fadeIn, or 2 s.
        */
       keepPlaying?: boolean;
       /** Start again from the top when it ends, until it is faded out (a music bed under a scene of any length). */
@@ -931,14 +944,31 @@ export type IoMessage =
  * sceneId null = the LiveStage scene the cue or marker belongs to. `who` = mic number or character name.
  */
 export type SoundAppMessage =
-  | { type: "sound"; op: "sceneSelect" | "sceneActivate"; sceneId: string | null }
-  /** Apply exactly cue `cue` (1-based) of the scene in StageMics. */
-  | { type: "sound"; op: "cueGo"; sceneId: string | null; cue: number }
+  /**
+   * sceneId: a StageMics scene id from its catalog, a LiveStage scene id (StageMics maps it through its aliases) or null. label = names as picked.
+   * always (sceneActivate only): activate even when io.sound.activateOnScene is off (music scenes whose mic cues follow the track).
+   */
+  | { type: "sound"; op: "sceneSelect" | "sceneActivate"; sceneId: string | null; label?: string; always?: boolean }
+  /**
+   * Apply exactly one cue of the scene in StageMics: `cueId` from its catalog when picked there (stays right
+   * when StageMics adds or moves cues; StageMics 2+), else `cue` (1-based). `cue` is kept as the fallback.
+   */
+  | { type: "sound"; op: "cueGo"; sceneId: string | null; cue: number; cueId?: string; label?: string }
   | { type: "sound"; op: "sceneEnd" | "cueNext" | "restore" | "panic" }
   | { type: "sound"; op: "mic"; who: string; live: boolean }
   /** Voice effect preset on a mic ("none" clears it). */
   | { type: "sound"; op: "fx"; who: string; preset: string; amount?: SoundFxAmount };
 export type SoundAppOp = SoundAppMessage["op"];
+
+/** What StageMics has, read with /sound/catalog (protocol 2). */
+export interface SoundCatalog {
+  /** StageMics' show revision; its hello carries the current one. */
+  revision: number;
+  /** host:port it was read from. */
+  from?: string;
+  /** Running order. aliases = the LiveStage scene ids this StageMics scene stands for. */
+  scenes: { id: string; code: string; name: string; aliases: string[]; cues: { number: number; id: string; label: string }[] }[];
+}
 
 export type HogKind = "cuelist" | "scene" | "macro";
 export type HogOp = "go" | "release" | "halt" | "resume";
@@ -1020,6 +1050,14 @@ export interface IoSettings {
     host: string;
     /** Its OSC port (1451). */
     port: number;
+    /** StageMics' scenes and cues as last read from it (protocol 2), so cues can be picked while it is off. */
+    catalog?: SoundCatalog | null;
+    /**
+     * Activate mics on scene change (default on). Off: an "Activate scene" message goes out as "Select scene"
+     * (StageMics switches to the scene without applying its first cue; the operator activates it there when
+     * the actors are on stage). Messages marked `always` (music scenes) still activate.
+     */
+    activateOnScene?: boolean;
   };
   /** StageLight, the lighting desk, driven over OSC. */
   stagelight: StageLightSettings;
@@ -1102,6 +1140,13 @@ export interface SoundEvent {
    * may be long before now (or before the run). An event with no assetId only fades others (a chase's stop).
    */
   chase?: boolean;
+  /**
+   * A sound action for a file already playing (carried in from an earlier scene or chased in): it does not start
+   * again but carries that sound on (`from`, the event it continues) at the same place in the file, gliding over
+   * `fade` seconds from the level it was at to this event's volume and levels. `at` here is still when the file
+   * began (as in `from`); `glide.at` is when the action fired (same clock). See core/music.ts glideSound.
+   */
+  glide?: { from: string; at: number; fade: number };
 }
 
 /**

@@ -19,6 +19,8 @@ import { MessageFields, defaultMessage } from "./MessageFields";
 import { AudioOutputPicker } from "../show/AudioOutputPicker";
 import { SpeakerSetupPanel } from "../show/SpeakerPicker";
 import { WallVideoPanel } from "./WallVideoPanel";
+import { LinkTest, StageNetOverview, StageNetPicker, ThisComputerLine } from "./StageNetPanel";
+import { TakeoverBanner } from "../TakeoverBanner";
 import { FaderControllerPanel } from "./FaderControllerPanel";
 import { useSurface } from "@/engine/surface";
 import { SidebarDialog, type SidebarSection } from "../SidebarDialog";
@@ -44,7 +46,7 @@ function useIoSettings(): [IoSettings, (fn: (io: IoSettings) => void) => void] {
   return [io, set];
 }
 
-export type SettingsSection = "console" | "library" | "stagelight" | "receive" | "triggers" | "midi" | "surface" | "osc" | "soundApp" | "audio" | "workspace" | "monitor";
+export type SettingsSection = "console" | "library" | "stagelight" | "receive" | "triggers" | "midi" | "surface" | "osc" | "soundApp" | "audio" | "workspace" | "monitor" | "network";
 
 const SECTIONS: SidebarSection<SettingsSection>[] = [
   { id: "console", group: "Lighting", label: "Lighting console", icon: <Lightbulb />, blurb: "Where cues and clip markers send GO / release / halt: the Hog 4 on HogNet." },
@@ -59,6 +61,7 @@ const SECTIONS: SidebarSection<SettingsSection>[] = [
   { id: "audio", group: "Sound", label: "Audio output", icon: <Speaker />, blurb: "The speakers all of the app's sound plays on, on this computer." },
   { id: "workspace", group: "Sound", label: "Workspace folder", icon: <FolderOpen />, blurb: "Where this computer keeps each show's media: one folder per show, one per scene." },
   { id: "monitor", group: "Diagnostics", label: "Monitor", icon: <Activity />, blurb: "Every message in and out, with a test sender." },
+  { id: "network", group: "Diagnostics", label: "Show network", icon: <Network />, blurb: "Every StageMics, StageLight and LiveStage found on the network (StageNet), with versions, shows and links." },
 ];
 
 /** The newest log entry about the Hog (a stored entry, so the selector result is stable). */
@@ -116,6 +119,7 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
       )}
       {section === "workspace" && <WorkspaceSection />}
       {section === "monitor" && <LogTab />}
+      {section === "network" && <StageNetOverview />}
     </SidebarDialog>
   );
 }
@@ -233,16 +237,19 @@ function StageLightSection() {
   const time = (at: number) => new Date(at).toLocaleTimeString([], { hour12: false });
   return (
     <div className="space-y-4">
+      <ThisComputerLine />
       {!link.enabled ? (
         <Pill ok={false}>off</Pill>
       ) : alive ? (
         <Pill ok>
           answering · v{sl.hello!.version}
           {sl.hello!.armed !== null && ` · ${sl.hello!.armed ? "output armed" : "preview only"}`}
+          {sl.hello!.manualTakeover && " · manual takeover"}
         </Pill>
       ) : (
         <Pill ok={false} warn={!!sl.pingError}>{sl.pingError ? "cannot send" : io.osc.enabled ? "no answer yet" : "sent (no replies: listen for OSC is off)"}</Pill>
       )}
+      <TakeoverBanner only="stagelight" />
       {!st.available.osc && <p className="text-[12px] text-armed">Needs the desktop app.</p>}
       <SwitchRow
         label="Send to StageLight"
@@ -255,6 +262,7 @@ function StageLightSection() {
           })
         }
       />
+      <StageNetPicker app="stagelight" host={link.host} port={link.port} onPick={(h, p) => set((x) => ((x.stagelight.host = h), (x.stagelight.port = p)))} />
       <div className="grid grid-cols-[1fr_120px_auto] items-end gap-3">
         <Labeled label="StageLight IP address" hint="127.0.0.1 when it runs on this computer">
           <input className={cn(INPUT, "w-full")} defaultValue={link.host} key={link.host} placeholder="127.0.0.1" onBlur={(e) => e.target.value.trim() && set((x) => (x.stagelight.host = e.target.value.trim()))} />
@@ -283,6 +291,7 @@ function StageLightSection() {
         />
       </Labeled>
       {sl.pingError && <p className="text-[12px] text-destructive">{sl.pingError}</p>}
+      <LinkTest app="stagelight" host={link.host} port={link.port} enabled={link.enabled} />
       {link.enabled && (alive || sl.live || sl.error) && (
         <div className="space-y-1 rounded-lg border border-border/70 bg-card/40 px-4 py-3 text-[12px] text-muted-foreground">
           {alive && <div>Running: {sl.hello!.page ? `${sl.hello!.page}${sl.hello!.cue ? ` · ${sl.hello!.cue}` : ""}` : "nothing"}</div>}
@@ -435,15 +444,24 @@ function SoundAppSection() {
   const mics = Object.entries(sa.mics);
   return (
     <div className="space-y-4">
+      <ThisComputerLine />
       {!io.sound.enabled ? (
         <Pill ok={false}>off</Pill>
       ) : alive ? (
-        <Pill ok>answering · v{sa.hello!.appVersion} · desk {sa.hello!.deskConnected ? "connected" : "not connected"}</Pill>
+        <Pill ok>answering · v{sa.hello!.appVersion} · desk {sa.hello!.deskConnected ? "connected" : "not connected"}{sa.hello!.manualTakeover && " · manual takeover"}</Pill>
       ) : (
         <Pill ok={false} warn={!!sa.pingError}>{sa.pingError ? "cannot send" : io.osc.enabled ? "no answer yet" : "sent (no replies: listen for OSC is off)"}</Pill>
       )}
+      <TakeoverBanner only="stagemics" />
       {!st.available.osc && <p className="text-[12px] text-armed">Needs the desktop app.</p>}
       <SwitchRow label="Send to StageMics" hint="Cues and clip markers with StageMics message go here. This computer only." checked={io.sound.enabled} onChange={(v) => set((x) => (x.sound.enabled = v))} />
+      <SwitchRow
+        label="Activate mics on scene change"
+        hint="Off: a scene change only switches StageMics to the scene, without applying its first cue; activate it in StageMics once the actors are on stage. Scene changes marked Always (music scenes, whose mic cues follow the track) still activate. Saved in the show."
+        checked={io.sound.activateOnScene !== false}
+        onChange={(v) => set((x) => (x.sound.activateOnScene = v))}
+      />
+      <StageNetPicker app="stagemics" host={io.sound.host} port={io.sound.port} onPick={(h, p) => set((x) => ((x.sound.host = h), (x.sound.port = p)))} />
       <div className="grid grid-cols-[1fr_120px_auto] items-end gap-3">
         <Labeled label="StageMics IP address" hint="127.0.0.1 when it runs on this computer">
           <input className={cn(INPUT, "w-full")} defaultValue={io.sound.host} key={io.sound.host} placeholder="127.0.0.1" onBlur={(e) => e.target.value.trim() && set((x) => (x.sound.host = e.target.value.trim()))} />
@@ -456,6 +474,7 @@ function SoundAppSection() {
         </Button>
       </div>
       {sa.pingError && <p className="text-[12px] text-destructive">{sa.pingError}</p>}
+      <LinkTest app="stagemics" host={io.sound.host} port={io.sound.port} enabled={io.sound.enabled} />
       {alive && (sa.cue || mics.length > 0) && (
         <div className="rounded-lg border border-border/70 bg-card/40 px-4 py-3 text-[12px]">
           {sa.cue && <div className="text-muted-foreground">Active: cue {sa.cue.cue} of {useProject.getState().project.scenes.find((x) => x.id === sa.cue!.sceneId)?.name ?? sa.cue.sceneId}</div>}

@@ -7,7 +7,7 @@ import { ErrorBoundary } from "@/ui/ErrorBoundary";
 import { SceneCanvas } from "./SceneCanvas";
 import { usePreviewHeard } from "@/engine/previewAudio";
 import { TimerOverlay } from "./TimerOverlay";
-import { unseenSlots, type SlotRole, type TransitionView } from "./frame";
+import { drawnSlots, HOLD_PREVIOUS_MS, unseenSlots, type SlotRole, type TransitionView } from "./frame";
 import { playsWithCodecs, videoSeekLead } from "./layers/video";
 import { CodecPlayer } from "./video/codecVideo";
 import { drawFrame } from "./video/frameCanvas";
@@ -208,11 +208,28 @@ const ProgramSlots = memo(function ProgramSlots({ W, H, dpr, sx, isOutput, audio
   /** Wall time (ms) the transition video was last seeked. */
   const trSeekAt = useRef(0);
   const audioRef = useRef<HTMLAudioElement>(null);
+  /** The scene last live, and the one held up under a new scene that has not drawn yet (see below). */
+  const lastLive = useRef<SceneRuntime | null>(null);
+  const held = useRef<{ rt: SceneRuntime; since: number } | null>(null);
+  const heldKey = useRef<string | null>(null);
+  const [, rerender] = useState(0);
+  const rerenderRef = useRef(() => rerender((n) => n + 1));
 
   const slots: SlotInfo[] = [];
   const tr = program.transition;
+  // The scene the wall came from stays up under a new one until that has drawn (see drawnSlots): a cut, or the
+  // end of a short crossfade, used to drop it at once and show black while the new scene's video started.
+  // Not after a transition video: the video covers the change and ends on the new scene's own picture.
+  const live = program.runtime;
+  if (live && lastLive.current && lastLive.current.key !== live.key) {
+    held.current = tr?.spec.kind === "video" ? null : { rt: lastLive.current, since: now() };
+  }
+  if (live) lastLive.current = live;
+  if (held.current && (!live || drawnSlots.has(live.key) || now() - held.current.since > HOLD_PREVIOUS_MS)) held.current = null;
+  heldKey.current = held.current && held.current.rt.key !== tr?.from?.key ? held.current.rt.key : null;
+  if (held.current && heldKey.current) slots.push({ rt: held.current.rt, role: "outgoing" });
   if (tr?.from) slots.push({ rt: tr.from, role: "outgoing" });
-  if (program.runtime) slots.push({ rt: program.runtime, role: "live" });
+  if (live) slots.push({ rt: live, role: "live" });
 
   const videoAsset = tr?.spec.kind === "video" ? assets.find((a) => a.id === tr.spec.videoAssetId) : undefined;
   const audioAsset = tr?.spec.audioAssetId ? assets.find((a) => a.id === tr.spec.audioAssetId) : undefined;
@@ -254,10 +271,16 @@ const ProgramSlots = memo(function ProgramSlots({ W, H, dpr, sx, isOutput, audio
         kind === "video" &&
         (tv ? tv.readyState >= 2 && !tv.seeking && tv.style.opacity === "1" : !!tc && !!tp && tc.dataset.ready === "1" && !tp.video.seeking && tc.style.opacity === "1");
       unseenSlots.clear();
+      // The held scene goes once the new one has drawn, or after HOLD_PREVIOUS_MS.
+      const hk = heldKey.current;
+      if (hk && (!s.runtime || drawnSlots.has(s.runtime.key) || (held.current && t - held.current.since > HOLD_PREVIOUS_MS))) {
+        heldKey.current = null;
+        rerenderRef.current();
+      }
       for (const [key, el] of slotEls.current) {
         const isOut = !!tr && tr.from?.key === key;
         const isIn = s.runtime?.key === key;
-        let o = isIn ? 1 : 0;
+        let o = isIn ? 1 : key === heldKey.current ? 1 : 0;
         if (tr) {
           if (kind === "crossfade") o = isIn ? smoothstep(0, 1, p) : 1;
           else if (kind === "fadeblack") o = isIn ? (p >= 0.5 ? 1 : 0) : p < 0.5 ? 1 : 0;
@@ -271,7 +294,9 @@ const ProgramSlots = memo(function ProgramSlots({ W, H, dpr, sx, isOutput, audio
           }
           if (isOut && tr.fromStandby) o = 0;
         }
-        if (o === 0 || covering) unseenSlots.add(key);
+        // Under a covering video the incoming scene still draws once it is up (its last stretch): skipping it until
+        // the cut left its canvas undrawn on the cut frame, a one-frame blink as the video ended.
+        if (o === 0 || (covering && !(isIn && kind === "video"))) unseenSlots.add(key);
         el.style.opacity = String(o);
         el.style.zIndex = isIn ? "2" : "1";
       }

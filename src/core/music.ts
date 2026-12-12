@@ -22,6 +22,22 @@ export const soundKey = (assetId: string) => `sound:${assetId}`;
 
 /** How long (s) a sound replaced by a new copy of itself takes to go (engine/audio.ts). */
 const REPLACE_FADE = 0.15;
+/** How long (s) a sound already playing takes to reach the level a new sound action for it asks for (no fadeIn). */
+export const GLIDE_FADE = 2;
+/** A copy carried on by a glide hands over at once: it is the same sound. */
+const GLIDE_HANDOVER = 0.02;
+
+/** When a sound event was fired (a glide keeps `at` where its file began). */
+export const firedAt = (ev: SoundEvent) => ev.glide?.at ?? ev.at;
+
+/**
+ * Lengths of sound files (s) as the app knows them: the engine registers its lookup (engine/musicChase.ts), so the
+ * reducer can tell whether a sound carried in is still playing. Unknown = assumed still playing.
+ */
+let knownLength: (assetId: string) => number | undefined = () => undefined;
+export function setSoundLengths(fn: (assetId: string) => number | undefined) {
+  knownLength = fn;
+}
 /** How the wall fades out sounds left behind by a TAKE (engine/audio.ts stopSoundsOfOtherRuns). */
 const LEFT_BEHIND_FADE = 0.8;
 const CARRIED_STOP_FADE = 3;
@@ -54,10 +70,10 @@ export function soundLives(events: SoundEvent[], duration?: (assetId: string) =>
       }
     };
     for (const k of events.slice(i + 1)) {
-      if (k.assetId === ev.assetId) kill(k.at, REPLACE_FADE);
+      if (k.assetId === ev.assetId) kill(firedAt(k), k.glide ? GLIDE_HANDOVER : REPLACE_FADE);
       else if (k.fadeOthers && (k.fadeOthers.which === "all" || k.fadeOthers.which.includes(soundKey(ev.assetId)))) {
         // A fade stops sound already playing when it begins, never one that starts afterwards.
-        const from = k.at + Math.max(0, k.fadeOthers.delay ?? 0) * 1000;
+        const from = firedAt(k) + Math.max(0, k.fadeOthers.delay ?? 0) * 1000;
         if (ev.at <= from) kill(from, Math.max(0.05, k.fadeOthers.fade));
       }
     }
@@ -95,16 +111,63 @@ export function levelAt(levels: SoundLevel[] | undefined, since: number): number
  * Glide a gain node through a sound's level changes: `since` seconds after it started is now (context
  * time `ctxNow`); a change already under way picks up where it is.
  */
-export function scheduleLevels(param: AudioParam, levels: SoundLevel[] | undefined, since: number, ctxNow: number) {
+export function scheduleLevels(param: AudioParam, levels: SoundLevel[] | undefined, since: number, ctxNow: number, startLevel?: number) {
   param.cancelScheduledValues(ctxNow);
-  param.setValueAtTime(Math.max(0.0001, levelAt(levels, since)), ctxNow);
+  // `startLevel`: the level it is at now (a glide picks up from what is heard, not from what was designed).
+  param.setValueAtTime(Math.max(0.0001, startLevel ?? levelAt(levels, since)), ctxNow);
   for (const p of [...(levels ?? [])].sort((a, b) => a.at - b.at)) {
     const end = p.at + Math.max(0, p.fade ?? 0);
     if (end <= since) continue;
     const from = Math.max(since, p.at);
-    param.setValueAtTime(Math.max(0.0001, levelAt(levels, from)), ctxNow + (from - since));
+    if (startLevel === undefined || from > since) param.setValueAtTime(Math.max(0.0001, levelAt(levels, from)), ctxNow + (from - since));
     param.linearRampToValueAtTime(Math.max(0.0001, p.level), ctxNow + (end - since));
   }
+}
+
+/** Share of its volume a sound is at `since` s after it started: its level changes and a fade-in under way. */
+export function shareAt(ev: SoundEvent, since: number): number {
+  const fi = ev.fadeIn ?? 0;
+  return levelAt(ev.levels, since) * (fi > 0 && since < fi ? Math.max(0, since) / fi : 1);
+}
+
+/**
+ * The sound of `assetId` playing at time t (ms) that a new sound event for that file should carry on instead of
+ * starting again: by default only one carried in from an earlier scene or chased in (or carried on so before).
+ */
+export function playingToCarryOn(events: SoundEvent[], assetId: string, t: number, carriedOnly = true, duration: (assetId: string) => number | undefined = knownLength): SoundEvent | null {
+  let found: SoundEvent | null = null;
+  for (const l of soundLives(events, duration)) if (l.ev.assetId === assetId && (!carriedOnly || l.ev.chase || l.ev.glide) && lifePlaying(l, t)) found = l.ev;
+  return found;
+}
+
+/**
+ * Carry `from` on with what `to` asks for, from time t (ms): the same place in the same file (start, trim, loop
+ * and speakers stay `from`'s), gliding over `fade` seconds from the level it is at to `to`'s volume and level, then
+ * following `to`'s later level changes. `to.at` is where `to`'s own clock starts (its levels are timed from there).
+ */
+export function glideSound(from: SoundEvent, to: SoundEvent, t: number, fade: number, id: string): SoundEvent {
+  const since = (t - from.at) / 1000;
+  const cur = from.volume * shareAt(from, since);
+  const toSince = (t - to.at) / 1000;
+  fade = Math.max(0.05, fade);
+  const quiet = !(to.volume > 1e-4);
+  // Level changes are shares of the volume: a glide down to silence keeps a volume to be a share of.
+  const volume = quiet ? Math.max(cur, 1e-4) : to.volume;
+  const target = quiet ? 0 : levelAt(to.levels, toSince + fade);
+  const shift = (to.at - from.at) / 1000;
+  const levels: SoundLevel[] = [
+    { at: 0, level: cur / volume },
+    { at: since, level: target, fade },
+    ...(to.levels ?? []).filter((p) => p.at >= toSince + fade).map((p) => ({ ...p, at: p.at + shift })),
+  ];
+  const ev: SoundEvent = { id, assetId: from.assetId, at: from.at, volume, keepPlaying: !!to.keepPlaying, levels, glide: { from: from.id, at: t, fade } };
+  if (from.loop) ev.loop = true;
+  if (from.trimStart) ev.trimStart = from.trimStart;
+  const fadeOut = to.fadeOut ?? from.fadeOut;
+  if (fadeOut) ev.fadeOut = fadeOut;
+  if (from.speakers?.length) ev.speakers = from.speakers;
+  if (to.fadeOthers) ev.fadeOthers = to.fadeOthers;
+  return ev;
 }
 
 /**
@@ -129,10 +192,42 @@ export function carriedSounds(rt: SceneRuntime, startedAt: number, wall: number)
   const shift = t + (startedAt - wall);
   return soundLives(rt.sounds ?? [])
     .filter((l) => l.ev.keepPlaying && l.ev.at <= t && l.fadeFrom === null)
-    .map(({ ev }) => {
-      const { fadeOthers: _f, ...rest } = ev;
-      return { ...rest, at: ev.at - shift, chase: true };
-    });
+    .map(({ ev }) => carryInto(ev, shift));
+}
+
+/** A sound event of a run going off, as an event of the next run (its clock `shift` ms later): fades done are left behind. */
+function carryInto(ev: SoundEvent, shift: number): SoundEvent {
+  const { fadeOthers: _f, glide: _g, ...rest } = ev;
+  return { ...rest, at: ev.at - shift, chase: true };
+}
+
+/** Within this many seconds of where the chase would put it, a sound already playing carries on where it is. */
+const CHASE_KEEP = 2.5;
+
+/**
+ * A TAKE out of running order: of the chase's sounds (`chase`, new run's clock), the ones already playing on the wall
+ * at about the place the chase wants carry on there, gliding to the chase's level, instead of fading out and
+ * starting again. Returns the new run's sound list (the copies carried on, then the chase).
+ */
+export function chaseOverPlaying(rt: SceneRuntime, startedAt: number, wall: number, chase: SoundEvent[]): SoundEvent[] {
+  if (!chase.length) return chase;
+  const t = sceneNow(rt, wall);
+  const shift = t + (startedAt - wall);
+  const carried: SoundEvent[] = [];
+  const out = chase.map((c) => {
+    if (!c.assetId) return c;
+    const prev = playingToCarryOn(rt.sounds ?? [], c.assetId, t, false);
+    if (!prev) return c;
+    const d = knownLength(c.assetId);
+    // Where each is when the new run starts (its scene time 0; the old run's `shift`).
+    const have = filePos(prev, shift, d);
+    const want = filePos(c, 0, d);
+    if (Math.abs(have - want) > CHASE_KEEP) return c;
+    const from = carryInto(prev, shift);
+    carried.push(from);
+    return { ...glideSound(from, c, 0, GLIDE_FADE, c.id), chase: true };
+  });
+  return [...carried, ...out];
 }
 
 // ---------------------------------------------------------------- nominal timeline
@@ -248,6 +343,16 @@ export interface NominalMusic {
 
 type TimedEvent = SoundEvent & { sceneId: string; cueId: string };
 
+/** Of the nominal timeline, the sound of `ev`'s file playing as it fires that came from an earlier scene. */
+function carriedFromEarlier(sorted: TimedEvent[], ev: TimedEvent, sceneId: string, duration: (assetId: string) => number | undefined): TimedEvent | null {
+  let found: TimedEvent | null = null;
+  for (const l of soundLives(sorted, duration)) {
+    const e = l.ev as TimedEvent;
+    if (e.assetId === ev.assetId && (e.sceneId !== sceneId || e.glide) && lifePlaying(l, ev.at)) found = e;
+  }
+  return found;
+}
+
 /**
  * The cue sounds that would be playing just before cue `cueIndex` of `sceneId` fires (null: as the scene is taken),
  * had the show run in sequence from the first scene, and how far into each file. Sounds fading out at that moment
@@ -257,7 +362,7 @@ export function nominalMusic(project: Pick<Project, "scenes" | "cueTimings">, sc
   const scenes = project.scenes;
   if (!scenes.some((s) => s.id === sceneId)) return null;
   const events: TimedEvent[] = [];
-  const byTime = () => events.slice().sort((a, b) => a.at - b.at);
+  const byTime = () => events.slice().sort((a, b) => firedAt(a) - firedAt(b));
   let T = 0;
   let n = 0;
   for (let i = 0; i < scenes.length; i++) {
@@ -280,7 +385,9 @@ export function nominalMusic(project: Pick<Project, "scenes" | "cueTimings">, sc
         if (a.levels?.length) ev.levels = a.levels;
         if (a.fadeOthers && (a.fadeOthers.which === "all" || a.fadeOthers.which.length)) ev.fadeOthers = a.fadeOthers;
         if (a.speakers?.length) ev.speakers = a.speakers;
-        events.push(ev);
+        // The file still playing from an earlier scene carries on and glides to this level (as on the wall).
+        const prev = carriedFromEarlier(byTime(), ev, scene.id, duration);
+        events.push(prev ? { ...glideSound(prev, ev, ev.at, a.fadeIn && a.fadeIn > 0 ? a.fadeIn : GLIDE_FADE, ev.id), sceneId: scene.id, cueId: cue.id } : ev);
       }
     });
     if (isTarget) {

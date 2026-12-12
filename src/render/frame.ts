@@ -24,6 +24,34 @@ export interface TransitionView {
  */
 export const unseenSlots = new Set<string>();
 
+/**
+ * A program scene that comes up shows nothing until its background video has a frame: the slot's canvas would
+ * otherwise clear to black and draw an empty plate, a black blink at the TAKE while the decoder starts. So:
+ * - `picturePlates` (slot key → plate ids): video plates of a slot that have a frame to show, written by the
+ *   plates (MediaBackground) on every frame;
+ * - the slot's canvas does not draw its first frame until its current plate is listed (SceneCanvas,
+ *   PICTURE_WAIT_MS at most), so it stays clear and the scene under it shows;
+ * - `drawnSlots`: slots that have drawn; until the incoming one is listed the wall keeps the scene it came from
+ *   up underneath (StageView ProgramSlots, HOLD_PREVIOUS_MS at most).
+ */
+export const picturePlates = new Map<string, Set<string>>();
+export const drawnSlots = new Set<string>();
+/** Longest a new program scene waits for its background's first frame before drawing anyway. */
+export const PICTURE_WAIT_MS = 1500;
+/** Longest the wall keeps the previous scene under a new one that has not drawn yet. */
+export const HOLD_PREVIOUS_MS = 2500;
+
+export function setPlatePicture(slot: string, plate: string, has: boolean) {
+  let s = picturePlates.get(slot);
+  if (has) {
+    if (!s) picturePlates.set(slot, (s = new Set()));
+    s.add(plate);
+  } else if (s) {
+    s.delete(plate);
+    if (!s.size) picturePlates.delete(slot);
+  }
+}
+
 /** Everything a scene renderer needs, shared via context across portals. */
 export interface StageCtx {
   role: SlotRole;

@@ -5,6 +5,7 @@ import { isTauri } from "@/core/platform";
 import { steadyInterval } from "@/core/steadyTimer";
 import type { Scene } from "@/core/types";
 import { heldCueSounds, playingCueSounds, startProgramAudio, unlockAudio, warmSoundCount, warmSounds } from "@/engine/audio";
+import { startMeters } from "@/engine/meters";
 import { startAudioRouting } from "@/engine/audioOutput";
 import { StageView } from "@/render/StageView";
 import { takeVideoSyncStats, videoSeekLead } from "@/render/layers/video";
@@ -59,6 +60,7 @@ export function OutputApp() {
     void send({ type: "hello" });
     const stopRouting = startAudioRouting();
     const stopAudio = startProgramAudio(() => true);
+    const stopMeters = startMeters();
 
     // Heartbeat with measured frame rate so the operator can see output health.
     let frames = 0;
@@ -137,6 +139,7 @@ export function OutputApp() {
     return () => {
       off();
       stopAudio();
+      stopMeters();
       stopRouting();
       cancelAnimationFrame(raf);
       document.removeEventListener("visibilitychange", onVisibility);

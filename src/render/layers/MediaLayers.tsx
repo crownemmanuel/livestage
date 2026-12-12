@@ -8,9 +8,9 @@ import { mediaElapsed, mediaRate, videoAudioFade } from "@/core/runtime";
 import { driverOf, layerDrive } from "@/core/drive";
 import { mixLevel } from "@/store/show";
 import type { BackgroundComponent, EntranceKind, ImageLayerComponent, KenBurns, MediaSettings, VideoLayerComponent } from "@/core/types";
-import { useStage } from "../frame";
+import { setPlatePicture, useStage } from "../frame";
 import { applyBlend, applyMediaSettings, makeMediaMaterial, missingTexture, setMap } from "./mediaMaterial";
-import { isPackedTexture, mediaTime, syncVideo, useVideo, videoAlpha, videoDuration, type SyncWant, type VideoHandle, type VideoLike } from "./video";
+import { isPackedTexture, mediaTime, syncVideo, useVideo, videoAlpha, videoDuration, videoHasPicture, type SyncWant, type VideoHandle, type VideoLike } from "./video";
 
 export function useImageTexture(url: string | null) {
   const [tex, setTex] = useState<THREE.Texture | null>(null);
@@ -249,7 +249,7 @@ function MediaInstance({ comp, index }: { comp: LayerComp; index: number }) {
         const mediaSec = walk ? (dv.trav / dv.drive.speed) * m.playbackRate : comp.walker.enabled ? (inst.elapsed + index * 1.37) * m.playbackRate : mediaElapsed(rt, comp.id, lr.startAt, t, m.playbackRate);
         const time = mediaTime(m, mediaSec, videoDuration(video));
         const rate = walk ? m.playbackRate * Math.max(0.0625, Math.abs(rt.drives?.[driverOf(rt.scene, comp)!.id]?.v ?? 1)) : comp.walker.enabled ? m.playbackRate : mediaRate(rt, comp.id, t, m.playbackRate);
-        syncVideo(video, { play: rt.clock.pausedAt === null && (!walk || dv.moving), time, rate: Math.abs(rate), muted: m.muted || !audio, local: role === "preview", volume: m.volume * presence * mixLevel(comp.id) * videoAudioFade(rt, comp.id, t), reverse: m.reverse || rate < 0, loop: nativeLoop(m, video), once: !m.loop, segment: loopSegment(m, video) }, frame.wall);
+        syncVideo(video, { play: rt.clock.pausedAt === null && (!walk || dv.moving), time, rate: Math.abs(rate), muted: m.muted || !audio, local: role === "preview", meter: comp.id, volume: m.volume * presence * mixLevel(comp.id) * videoAudioFade(rt, comp.id, t), reverse: m.reverse || rate < 0, loop: nativeLoop(m, video), once: !m.loop, segment: loopSegment(m, video) }, frame.wall);
       }
     }
     if (!show) return;
@@ -346,6 +346,13 @@ export function MediaBackground({ comp }: { comp: BackgroundComponent }) {
   useEffect(() => {
     applyMediaSettings(mat, { crop: comp.crop });
   }, [mat, comp.crop]);
+  useEffect(
+    () => () => {
+      const rt = getRt();
+      if (rt) setPlatePicture(rt.key, comp.id, false);
+    },
+    [getRt, comp.id],
+  );
 
   useFrame(() => {
     const rt = getRt();
@@ -358,6 +365,8 @@ export function MediaBackground({ comp }: { comp: BackgroundComponent }) {
     const tex = (video?.texture ?? image) || (!isOutput && !asset ? missingTexture() : null);
     mesh.visible = presence > 0 && !!tex;
     mesh.renderOrder = isCur ? 1 : 0;
+    // A new program scene waits for this plate's first frame before it draws (see picturePlates).
+    if (role !== "preview") setPlatePicture(rt.key, comp.id, !!video && videoHasPicture(video));
     // The plate fading out keeps the start it had while it was up: the runtime only keeps the current
     // plate's, and falling back to 0 made the outgoing video (and its Ken Burns) jump at the change.
     const startAt = isCur ? (bg.changedAt > -1e8 ? bg.changedAt : 0) : isPrev ? startRef.current : 0;
@@ -373,7 +382,7 @@ export function MediaBackground({ comp }: { comp: BackgroundComponent }) {
         const time = mediaTime(comp.media, mediaSec, videoDuration(video));
         syncVideo(
           video,
-          { play: rt.clock.pausedAt === null, time: Math.max(0, time), rate: Math.abs(rate), muted: comp.media.muted || !audio || !isCur, local: role === "preview", volume: comp.media.volume * mixLevel(comp.id) * videoAudioFade(rt, comp.id, frame.t), reverse: comp.media.reverse || rate < 0, loop: nativeLoop(comp.media, video), once: !comp.media.loop, segment: loopSegment(comp.media, video) },
+          { play: rt.clock.pausedAt === null, time: Math.max(0, time), rate: Math.abs(rate), muted: comp.media.muted || !audio || !isCur, local: role === "preview", meter: comp.id, volume: comp.media.volume * mixLevel(comp.id) * videoAudioFade(rt, comp.id, frame.t), reverse: comp.media.reverse || rate < 0, loop: nativeLoop(comp.media, video), once: !comp.media.loop, segment: loopSegment(comp.media, video) },
           frame.wall,
         );
       }

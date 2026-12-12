@@ -90,7 +90,7 @@ export function PackageProgress() {
   return (
     <div className="space-y-1">
       <div className="h-1.5 overflow-hidden rounded bg-well">
-        <div className="h-full bg-preview transition-[width]" style={{ width: `${(100 * p.done) / p.total}%` }} />
+        <div className="h-full bg-preview transition-[width]" style={{ width: `${p.total ? (100 * p.done) / p.total : 100}%` }} />
       </div>
       <div className="truncate text-[11px] text-muted-foreground tabular">
         {p.done} / {p.total} {p.key}
@@ -314,7 +314,7 @@ export function ShowPackageDialog() {
                 {state.result.missing.length > 0 && <div>Not in the package: {state.result.missing.join(", ")}</div>}
                 {state.result.keptOwnDiffering.length > 0 && (
                   <div>
-                    Kept this computer's own version of {state.result.keptOwnDiffering.length} media file(s) in public/media, which differ from the incoming ones (a development build uses its repo's media):{" "}
+                    Kept this computer's own copy of {state.result.keptOwnDiffering.length} media file(s) (in its workspace folder, or public/media in a development build), which differ from the incoming ones:{" "}
                     {state.result.keptOwnDiffering.join(", ")}
                   </div>
                 )}

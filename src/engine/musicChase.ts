@@ -5,7 +5,7 @@
 
 import { sceneNow } from "@/core/clock";
 import { uid } from "@/core/ids";
-import { lifePlaying, nominalMusic, soundKey, soundLives, type NominalSound } from "@/core/music";
+import { lifePlaying, nominalMusic, setSoundLengths, soundKey, soundLives, type NominalSound } from "@/core/music";
 import type { SceneRuntime, SoundEvent } from "@/core/types";
 import { useProject } from "@/store/project";
 import { ioLog } from "./io";
@@ -21,6 +21,9 @@ export function soundDuration(assetId: string): number | undefined {
   const a = useProject.getState().project.assets.find((x) => x.id === assetId);
   return a?.probe?.duration_s || knownDuration(assetId) || a?.planned?.duration;
 }
+
+// The reducer asks whether a carried sound is still playing (a sound action then carries it on, core/runtime.ts).
+setSoundLengths(soundDuration);
 
 /** Learn the lengths of the show's cue sounds (once each), waiting at most `waitMs`. */
 export function learnSoundLengths(waitMs = 1500): Promise<void> {

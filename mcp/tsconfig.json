@@ -12,5 +12,6 @@
     "verbatimModuleSyntax": true,
     "types": ["node"]
   },
-  "include": ["*.ts", "../src/agent/spec.ts", "../scripts/*.ts"]
+  "include": ["*.ts", "../src/agent/spec.ts", "../scripts/*.ts"],
+  "exclude": ["../scripts/stagenet-check.ts"]
 }

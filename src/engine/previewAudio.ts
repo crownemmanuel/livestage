@@ -7,6 +7,7 @@
 
 import { sceneNow } from "@/core/clock";
 import { filePos, scheduleLevels, soundLives, type SoundLife } from "@/core/music";
+import type { SoundEvent } from "@/core/types";
 import { useSyncExternalStore } from "react";
 import { soloParts, useShow } from "@/store/show";
 
@@ -41,6 +42,8 @@ interface Voice {
   evId: string;
   src: AudioBufferSourceNode;
   gain: GainNode;
+  /** Its level changes, ahead of `gain` (a glide reschedules them). */
+  env: GainNode;
   fadeFrom: number | null;
 }
 /** Playing now, one per sound file (as on the wall). */
@@ -74,6 +77,31 @@ function scheduleFade(v: Voice, l: SoundLife, t: number) {
   v.gain.gain.linearRampToValueAtTime(0.0001, from + left);
   v.src.stop(from + left + 0.05);
   v.fadeFrom = l.fadeFrom;
+}
+
+/** Its own fade-out into the end of the file: the file plays `from` s in at context time `at`, at `volume`. */
+function scheduleTail(param: AudioParam, ev: SoundEvent, duration: number, volume: number, at: number, from: number, notBefore: number) {
+  const fadeOut = ev.loop ? 0 : (ev.fadeOut ?? 0);
+  if (!(fadeOut > 0)) return;
+  const left = duration - from;
+  const into = fadeOut - left;
+  param.setValueAtTime(into > 0 ? Math.max(0.0001, volume * (1 - into / fadeOut)) : volume, Math.max(at + Math.max(0, -into), notBefore));
+  param.linearRampToValueAtTime(0.0001, at + left);
+}
+
+/** A sound action for a file already playing (SoundEvent.glide): the voice carries on and glides to the new level. */
+function glideVoice(v: Voice, l: SoundLife, t: number) {
+  const ac = audio();
+  const now = ac.currentTime;
+  const ev = l.ev;
+  const heard = v.gain.gain.value * v.env.gain.value;
+  v.gain.gain.cancelScheduledValues(now);
+  v.gain.gain.setValueAtTime(ev.volume, now);
+  const d = v.src.buffer?.duration ?? 0;
+  if (d) scheduleTail(v.gain.gain, ev, d, ev.volume, now, filePos(ev, t, d), now);
+  scheduleLevels(v.env.gain, ev.levels, (t - ev.at) / 1000, now, ev.volume > 1e-6 ? heard / ev.volume : undefined);
+  v.evId = ev.id;
+  v.fadeFrom = null;
 }
 
 let enabled = true;
@@ -120,10 +148,12 @@ function sync() {
   if (solo.length) for (const key of [...want.keys()]) if (!sounds.includes(key)) want.delete(key);
   for (const key of useShow.getState().muted) want.delete(key.slice(6));
   for (const [key, l] of [...want]) if (l.fadeFrom !== null && t >= l.fadeFrom + l.fadeSecs * 1000) want.delete(key);
-  for (const [key, v] of [...voices]) if (want.get(key)?.ev.id !== v.evId) silence(key, 0.15);
+  // A glide carries the voice on (whichever copy it is); anything else new for the file replaces it.
+  for (const [key, v] of [...voices]) if (want.get(key)?.ev.id !== v.evId && !want.get(key)?.ev.glide) silence(key, 0.15);
   for (const [key, l] of want) {
     const have = voices.get(key);
     if (have) {
+      if (have.evId !== l.ev.id) glideVoice(have, l, t);
       scheduleFade(have, l, t);
       continue;
     }
@@ -157,20 +187,12 @@ function sync() {
       gain.gain.linearRampToValueAtTime(l.ev.volume, at + inLeft);
     } else gain.gain.value = l.ev.volume;
     // Its own fade-out into the end of the file.
-    const fadeOut = l.ev.loop ? 0 : (l.ev.fadeOut ?? 0);
-    if (fadeOut > 0) {
-      const left = buf.duration - from;
-      const into = fadeOut - left;
-      gain.gain.setValueAtTime(into > 0 ? Math.max(0.0001, l.ev.volume * (1 - into / fadeOut)) : l.ev.volume, Math.max(at + Math.max(0, -into), at + Math.max(0, inLeft)));
-      gain.gain.linearRampToValueAtTime(0.0001, at + left);
-    }
-    if (l.ev.levels?.length) {
-      const env = ac.createGain();
-      scheduleLevels(env.gain, l.ev.levels, (t - l.ev.at) / 1000, ac.currentTime);
-      src.connect(env).connect(gain).connect(ac.destination);
-    } else src.connect(gain).connect(ac.destination);
+    scheduleTail(gain.gain, l.ev, buf.duration, l.ev.volume, at, from, at + Math.max(0, inLeft));
+    const env = ac.createGain();
+    scheduleLevels(env.gain, l.ev.levels, (t - l.ev.at) / 1000, ac.currentTime);
+    src.connect(env).connect(gain).connect(ac.destination);
     src.start(at, from);
-    const v: Voice = { evId: l.ev.id, src, gain, fadeFrom: null };
+    const v: Voice = { evId: l.ev.id, src, gain, env, fadeFrom: null };
     src.onended = () => {
       if (voices.get(key) === v) voices.delete(key);
     };

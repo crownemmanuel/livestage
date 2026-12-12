@@ -10,14 +10,14 @@ import { destroyOutputWindow, isOutputOpen, openOutputWindow, outputClosedByUs }
 import { applyCommand, createPoses, createRuntime, mediaElapsed, type Command } from "@/core/runtime";
 import { stepActors, type ActorInput } from "@/core/sim";
 import { steadyInterval } from "@/core/steadyTimer";
-import type { Cue, CueAction, IoAction, MediaMarker, MediaSettings, Scene, SceneRuntime, TimerOp, TransitionSpec } from "@/core/types";
+import type { ActorPoses, Cue, CueAction, IoAction, IoMessage, MediaMarker, MediaSettings, Scene, SceneRuntime, SoundEvent, TimerOp, TransitionSpec } from "@/core/types";
 import { flowNext, nextPlayable, playable, sceneCodes } from "@/core/groups";
 import { carriedSounds } from "@/core/music";
 import { create } from "zustand";
-import { cueStarts, layoutScene } from "./timeline";
+import { cueStarts, layoutScene, timelineAssetIds } from "./timeline";
 import { useProject } from "@/store/project";
 import { useShow, type Target } from "@/store/show";
-import { ioLog, sendMessage, setIoActionHandler, startIo } from "./io";
+import { describeMessage, ioLog, sendMessage, setIoActionHandler, startIo } from "./io";
 import { startSurface } from "./surface";
 import { startStreamDeck } from "./streamdeck";
 import { isSoundMicMessage, micMoveVerdict, type MicMove } from "@/core/soundControl";
@@ -111,9 +111,15 @@ function warmShowMedia() {
 
 let taking = false;
 
-export async function takeScene(sceneId: string, override?: TransitionSpec | null): Promise<void> {
+/**
+ * TAKE a scene live. `fromCue` (0-based): start it at that cue instead of the top (takeAtCue); a cue the scene
+ * does not have is a normal TAKE.
+ */
+export async function takeScene(sceneId: string, override?: TransitionSpec | null, opts: { fromCue?: number | null } = {}): Promise<void> {
   const scene = useProject.getState().project.scenes.find((s) => s.id === sceneId);
   if (!scene || taking) return;
+  const from = opts.fromCue != null && scene.cues[opts.fromCue] ? opts.fromCue : null;
+  let atCue: Awaited<ReturnType<typeof takeAtCue>> = null;
   taking = true;
   try {
     const show = useShow.getState();
@@ -134,7 +140,15 @@ export async function takeScene(sceneId: string, override?: TransitionSpec | nul
     // Out of running order: the music the story would have reached by now comes in where it would be.
     // (Lengths are learned ahead by warmShowMedia; this only waits for ones that are still missing.)
     if (!continues && chaseMusicOn()) await learnSoundLengths(TAKE_WAIT_MS);
-    useShow.getState().take(scene, spec, continues, continues ? [] : chaseForTake(scene.id));
+    const chase = continues ? [] : chaseForTake(scene.id);
+    if (from === null) useShow.getState().take(scene, spec, continues, chase);
+    else {
+      atCue = await takeAtCue(scene, spec, continues, chase, from);
+      // It could not be built: the wall is left as it was (the status bar says why).
+      if (!atCue) return;
+    }
+    // A cue picked to take this scene from has been used (or this scene went live some other way): it is done.
+    if (useTakeFrom.getState().pick?.sceneId === scene.id) useTakeFrom.setState({ pick: null });
     // The operator was following the live scene (its cues on screen): follow it to the new one, so a cue
     // that takes the next scene brings that scene's cues up. A scene picked for rehearsal stays put.
     const proj = useProject.getState();
@@ -143,6 +157,133 @@ export async function takeScene(sceneId: string, override?: TransitionSpec | nul
   } finally {
     taking = false;
   }
+  // After the take is done, so a take-scene action of the picked cue can take the next scene, as firing it would.
+  if (atCue) await atCue.sendOut();
+}
+
+// ---------------------------------------------------------------- take from a cue
+
+/**
+ * Show mode: the PREVIEW cue the operator picked for TAKE to start from (null = from the top). A choice made in
+ * this window only, never saved with the show; a TAKE of its scene clears it.
+ */
+export const useTakeFrom = create<{ pick: { sceneId: string; cueId: string } | null }>(() => ({ pick: null }));
+
+/** Pick cue `cueId` of `sceneId` for the next TAKE of that scene to start from; null clears the pick. */
+export function pickTakeFrom(sceneId: string, cueId: string | null) {
+  useTakeFrom.setState({ pick: cueId ? { sceneId, cueId } : null });
+}
+
+/** The cue (0-based) a TAKE of `sceneId` starts from: the operator's pick, while that cue still exists. */
+export function takeFromIndex(sceneId: string | null | undefined): number | null {
+  const pick = useTakeFrom.getState().pick;
+  if (!sceneId || pick?.sceneId !== sceneId) return null;
+  const i = useProject.getState().project.scenes.find((s) => s.id === sceneId)?.cues.findIndex((c) => c.id === pick.cueId) ?? -1;
+  return i >= 0 ? i : null;
+}
+
+/** The TAKE button (and its keyboard and console twins): from the picked cue when there is one, else from the top. */
+export function takeLive(sceneId: string, override?: TransitionSpec | null): Promise<void> {
+  return takeScene(sceneId, override, { fromCue: takeFromIndex(sceneId) });
+}
+
+/**
+ * Put `scene` on the wall starting at cue `index`: the scene as it would be having played up to that cue (every
+ * cue before it fired at its Build-timeline time, GO cues at their planned holds, their actions applied at their
+ * own times, so backgrounds, layers, clips and sounds are in place), then cue `index` fires as the scene comes
+ * up and GO points at the cue after it. The cues before it count as passed: their time, follow and marker cues
+ * never fire after the take. Music from earlier scenes is chased in as for any out-of-order take; the scene's
+ * own sounds come in part-way where the clock says. Of the lights / mics / MIDI / OSC the skipped cues would
+ * have sent, only the state they leave is sent (lightAndMicState); timers, announcements, blackout and holds
+ * of skipped cues are not replayed. Returns what goes out once the take has been announced.
+ */
+async function takeAtCue(scene: Scene, spec: TransitionSpec, continues: boolean, chase: SoundEvent[], index: number) {
+  // The layout needs media lengths: give a cold one a moment (a normal TAKE waits as long for sound lengths).
+  await Promise.race([probeDurations(useShow.getState().assets, timelineAssetIds(scene)), new Promise<void>((r) => setTimeout(r, TAKE_WAIT_MS))]);
+  const plan = cueStarts(scene);
+  const T = Math.max(0, plan[index] ?? plan.slice(0, index).reduce<number>((m, x) => Math.max(m, x ?? 0), 0));
+  const starts = scene.cues.map((_, j) => (j < index ? Math.min(plan[j] ?? T, T) : j === index ? T : null));
+  let built: RunAt | null = null;
+  try {
+    useShow.getState().take(scene, spec, continues, chase, (fresh) => {
+      // The fresh run's scene time 0 is the TAKE (after its preroll): T seconds earlier, so it comes up at T.
+      const base = fresh.clock.base - T * 1000;
+      const b = buildRunAt("program", scene, fresh.key, base, T, starts, fresh.sounds ?? [], index);
+      built = b;
+      return { rt: { ...b.rt, clock: { base, pausedAt: null, reached: T * 1000 } }, poses: b.poses };
+    });
+  } catch (e) {
+    ioLog("error", `Take from cue ${index + 1} failed, nothing changed: ${e instanceof Error ? e.message : String(e)}`);
+    return null;
+  }
+  const rt = useShow.getState().program.runtime;
+  const b = built as RunAt | null;
+  if (!b || !rt || rt.scene.id !== scene.id) return null;
+  lastPoll.program = null;
+  pending.program = b.later;
+  for (const f of b.follows) armFollow("program", rt, f.i, f.at);
+  // A jump: its cue timings are not learned.
+  jumpedRuns.add(rt.key);
+  const catchUp = lightAndMicState(b.pastOut, b.nowOut);
+  const cue = scene.cues[index];
+  ioLog("info", `Taken from cue ${index + 1} (${cue.name}) at ${Math.floor(T / 60)}:${String(Math.floor(T % 60)).padStart(2, "0")}${catchUp.length ? `; lights / mics set to it: ${catchUp.map((m) => describeMessage(m, { sceneId: scene.id })).join(", ")}` : ""}`);
+  return {
+    async sendOut() {
+      // In order, so the scene a mic cue belongs to is active before the cue, then the picked cue's own sends.
+      for (const m of catchUp) {
+        if (useShow.getState().program.runtime?.key !== rt.key) return;
+        await sendMessage(m, { sceneId: scene.id });
+      }
+      if (useShow.getState().program.runtime?.key !== rt.key) return;
+      for (const a of b.nowOut) execAction("program", a);
+      notifyCue(rt, index, cue);
+    },
+  };
+}
+
+/** Which state a message sets, for lightAndMicState (null: a moment or a step, not a state). */
+function stateSlot(m: IoMessage): string | null {
+  if (m.type === "stagelight") {
+    if (m.op === "goCue" || m.op === "stop") return "lights:look";
+    if (m.op === "blackout" || m.op === "master" || m.op === "ledwall") return `lights:${m.op}`;
+    return null;
+  }
+  if (m.type === "sound") {
+    if (m.op === "sceneSelect" || m.op === "sceneActivate") return "mics:scene";
+    if (m.op === "cueGo") return "mics:cue";
+    if (m.op === "mic" || m.op === "fx") return `mics:${m.op}:${m.who}`;
+    return null;
+  }
+  if (m.type === "hog" && (m.op === "release" || (m.op === "go" && m.cue !== ""))) return `hog:${m.item ?? `${m.kind}:${m.number}`}`;
+  return null;
+}
+
+/**
+ * Taking a scene from a cue skips the cues before it. Their sends are not all fired; the lights and mics are
+ * brought to the state they leave instead: the last StageLight look (goCue / stop) and blackout, master and LED
+ * wall settings, the last StageMics scene and cue (and mic or voice-effect changes made after that cue), and a
+ * Hog list's last GO to a set cue or release. Steps and moments (GO next, back, triggers, library cues, raw
+ * OSC / MIDI / MSC) are not sent: replaying them would flash the rig through every skipped cue. A state the
+ * picked cue sets itself is left to it. In the order the skipped cues sent them.
+ */
+export function lightAndMicState(past: CueAction[], own: CueAction[]): IoMessage[] {
+  const kept = new Map<string, IoMessage>();
+  for (const a of past) {
+    if (a.type !== "send") continue;
+    const slot = stateSlot(a.message);
+    if (!slot) continue;
+    // A new mic scene or cue sets every mic: earlier mic changes are part of the past.
+    if (slot === "mics:scene" || slot === "mics:cue") for (const k of [...kept.keys()]) if (k.startsWith("mics:") && k !== "mics:scene" && (slot === "mics:scene" || k !== "mics:cue")) kept.delete(k);
+    kept.delete(slot);
+    kept.set(slot, a.message);
+  }
+  const ownSlots = new Set(own.flatMap((a) => (a.type === "send" ? [stateSlot(a.message)] : [])).filter((x): x is string => !!x));
+  return [...kept].filter(([k]) => {
+    if (ownSlots.has(k)) return false;
+    if (ownSlots.has("mics:scene") && k.startsWith("mics:")) return false;
+    if (ownSlots.has("mics:cue") && k.startsWith("mics:") && k !== "mics:scene") return false;
+    return true;
+  }).map(([, m]) => m);
 }
 
 export function sceneForPreview(sceneId: string): Scene | null {
@@ -434,14 +575,59 @@ export function seekScene(target: Target, seconds: number, starts: (number | nul
   const T = Math.max(0, seconds);
   const wall = now();
   const base = wall - T * 1000;
-  let rt: SceneRuntime = { ...createRuntime(scene, base), key: cur.key };
   // Music carried in from earlier scenes (or chased in at the take) began before this run: it stays.
-  rt.sounds = (cur.sounds ?? []).filter((ev) => ev.chase && ev.at <= 0);
+  const sounds = (cur.sounds ?? []).filter((ev) => ev.chase && ev.at <= 0);
+  const built = buildRunAt(target, scene, cur.key, base, T, starts, sounds, opts.fire);
+  let rt = built.rt;
+  const held = opts.hold ?? cur.clock.pausedAt !== null;
+  // Everything up to this moment counts as played; everything after it plays again.
+  rt = { ...rt, firedAt: { ...cur.firedAt, ...rt.firedAt }, clock: { base, pausedAt: held ? wall : null, reached: T * 1000 }, rebuiltAt: wall };
+  useShow.getState().replaceRun(target, rt, built.poses);
+  lastPoll[target] = null;
+  pending[target] = built.later;
+  for (const f of built.follows) armFollow(target, rt, f.i, f.at);
+  if (live) {
+    jumpedRuns.add(rt.key);
+    const fired = opts.fire != null ? scene.cues[opts.fire] : undefined;
+    if (fired) {
+      const prog = useShow.getState().program;
+      if (prog.transition?.spec.kind === "video") useShow.getState().finishTransition(prog.takeCount);
+      for (const a of built.nowOut) execAction(target, a);
+      notifyCue(rt, opts.fire!, fired);
+    }
+  }
+}
+
+/** A run rebuilt at a moment (buildRunAt): the state, and what is still to come or to go out. */
+interface RunAt {
+  rt: SceneRuntime;
+  poses: ActorPoses;
+  /** Actions of the cues fired so far still waiting for their moment (after T). */
+  later: PendingRecord[];
+  /** Follow cues to arm: cue `i` started at `at` (scene ms) and the next one follows it. */
+  follows: { i: number; at: number }[];
+  /** The outward actions (lights, mics, MIDI / OSC, timers…) of cue `fire` that go out now (no delay). */
+  nowOut: CueAction[];
+  /** The outward actions of the other cues that would have gone out up to T, in order: never sent by a seek. */
+  pastOut: CueAction[];
+}
+
+/**
+ * The run of `scene` (keeping run key `key`) at `T` scene seconds with its clock at `base` (wall ms of scene
+ * time 0), as if it had played to there: cue i fired at `starts[i]` (null = not fired), every replayed action up
+ * to T applied at its own scene time on top of `sounds`. Pure apart from reading `target` (on the live wall,
+ * outward actions still ahead wait too; in the preview only what it replays and holds).
+ */
+function buildRunAt(target: Target, scene: Scene, key: string, base: number, T: number, starts: (number | null)[], sounds: SoundEvent[], fire?: number): RunAt {
+  const live = target === "program";
+  let rt: SceneRuntime = { ...createRuntime(scene, base), key };
+  rt.sounds = sounds;
   let poses = createPoses(scene);
   const steps: { t: number; i: number; j: number; cmd: Command }[] = [];
   const later: PendingRecord[] = [];
   const nowOut: CueAction[] = [];
-  const laterFollows: { i: number; at: number }[] = [];
+  const past: { t: number; i: number; j: number; a: CueAction }[] = [];
+  const follows: { i: number; at: number }[] = [];
   scene.cues.forEach((cue, i) => {
     const s = starts[i];
     if (s == null || s > T) return;
@@ -450,34 +636,20 @@ export function seekScene(target: Target, seconds: number, starts: (number | nul
       const at = s + Math.max(0, a.delay || 0);
       if (at <= T) {
         if (replayed(a)) steps.push({ t: at, i, j, cmd: a });
-        else if (live && i === opts.fire && !(a.delay > 0)) nowOut.push(a);
+        else if (live && i === fire && !(a.delay > 0)) nowOut.push(a);
+        else past.push({ t: at, i, j, a });
       } else if (live || (replayed(a) || a.type === "clock")) {
-        later.push({ target, fireAt: base + at * 1000, action: a, cueId: cue.id, runKey: cur.key, sceneAt: at * 1000 });
+        later.push({ target, fireAt: base + at * 1000, action: a, cueId: cue.id, runKey: key, sceneAt: at * 1000 });
       }
     });
     const next = scene.cues[i + 1];
     const ns = starts[i + 1];
-    if (next?.fire?.mode === "follow" && !(ns != null && ns <= T)) laterFollows.push({ i, at: s * 1000 });
+    if (next?.fire?.mode === "follow" && !(ns != null && ns <= T)) follows.push({ i, at: s * 1000 });
   });
   steps.sort((a, b) => a.t - b.t || a.i - b.i || a.j - b.j);
   for (const st of steps) ({ rt, poses } = applyCommand(rt, poses, st.cmd, base + st.t * 1000));
-  const held = opts.hold ?? cur.clock.pausedAt !== null;
-  // Everything up to this moment counts as played; everything after it plays again.
-  rt = { ...rt, firedAt: { ...cur.firedAt, ...rt.firedAt }, clock: { base, pausedAt: held ? wall : null, reached: T * 1000 }, rebuiltAt: wall };
-  useShow.getState().replaceRun(target, rt, poses);
-  lastPoll[target] = null;
-  pending[target] = later;
-  for (const f of laterFollows) armFollow(target, rt, f.i, f.at);
-  if (live) {
-    jumpedRuns.add(rt.key);
-    const fired = opts.fire != null ? scene.cues[opts.fire] : undefined;
-    if (fired) {
-      const prog = useShow.getState().program;
-      if (prog.transition?.spec.kind === "video") useShow.getState().finishTransition(prog.takeCount);
-      for (const a of nowOut) execAction(target, a);
-      notifyCue(rt, opts.fire!, fired);
-    }
-  }
+  past.sort((a, b) => a.t - b.t || a.i - b.i || a.j - b.j);
+  return { rt, poses, later, follows, nowOut, pastOut: past.map((p) => p.a) };
 }
 
 /** Scrub the run on `target` to `seconds` of scene time, replaying it as it happened (seekScene). */
@@ -709,8 +881,9 @@ function runIoAction(a: IoAction, source: string) {
       if (!show.program.transition) void takeScene(a.sceneId);
       break;
     case "takeSelected": {
+      // Like the Take live button: from the cue picked in the preview, if any.
       const id = proj.selectedSceneId;
-      if (id && !show.program.transition) void takeScene(id);
+      if (id && !show.program.transition) void takeLive(id);
       break;
     }
     case "takeNext": {
