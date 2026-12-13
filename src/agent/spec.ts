@@ -8,7 +8,7 @@
 // directly with type stripping. When a feature is added to the app, add or extend a command here
 // and its handler, then bump AGENT_SPEC_VERSION (see AGENTS.md).
 
-export const AGENT_SPEC_VERSION = 48;
+export const AGENT_SPEC_VERSION = 49;
 
 /** Default local port of the bridge between the MCP server and the operator window. */
 export const AGENT_PORT = 1431;
@@ -313,7 +313,7 @@ export const AGENT_COMMANDS = {
   speakers: {
     live: true,
     description:
-      "The surround speakers of this computer (Settings → Audio): left, right, back1, back2, each one channel of a sound card. A sound action, an announcement (speakers: [...]) or the lightning effect's thunder (param thunderSpeakers: \"back1,back2\") can be sent to any of them instead of the main output; left + right (or back1 + back2) together play it in stereo, one alone in mono. device: \"main\" = a channel of the main output (see audio_output; on the Mac the only choice, so pick a device with enough channels there), or on Windows any web output's deviceId or exact name (e.g. \"DVS Transmit 3-4\"). channel is 1-based. A speaker not set up (null) or whose card is missing plays on the main output. Without arguments it only reads (setup + the web outputs that can be chosen). set replaces the named speakers only. test plays a short noise burst on one speaker alone, out loud in the room.",
+      "The surround speakers of this computer (Settings → Audio): left, right, back1, back2, each one channel of a sound card. A sound action, an announcement (speakers: [...]) or the lightning effect's thunder (param thunderSpeakers: \"back1,back2\") can be sent to any of them instead of the main output; left + right (or back1 + back2) together play it in stereo, one alone in mono. device: \"main\" = a channel of the main output (see audio_output), or any other output listed in outputs, by deviceId or exact name: on Windows a web output (e.g. \"DVS Transmit 3-4\"); on the Mac any CoreAudio device (a Focusrite, headphones), which the app joins with the main output into one device, \"LiveStage Speakers\", the Mac's default output while it runs (combined shows each card's channel offset). channel is 1-based, counted on that card. state says how each speaker is reached now (ok, main output, or fallback: why). A speaker not set up (null) or whose card is missing plays on the main output. Without arguments it only reads (setup + the web outputs that can be chosen). set replaces the named speakers only. test plays a short noise burst on one speaker alone, out loud in the room.",
     params: args({
       set: obj("Speakers to change: {left: {device: \"main\", channel: 1}, back1: {device: \"DVS Transmit 3-4\", channel: 1}, back2: null}. null = not set up."),
       test: oneOf(["left", "right", "back1", "back2"], "Play a short burst on this speaker alone."),

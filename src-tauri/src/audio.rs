@@ -6,6 +6,13 @@
 //! its own: it plays on the Mac's default output. So routing sets the Mac's default output to
 //! the chosen device, and puts the previous default back when the app quits.
 //!
+//! Surround speakers on other sound cards (a Focusrite, headphones) need one device too, so when a
+//! speaker uses another card the app joins the main output and those cards into a combined
+//! (aggregate) device, "LiveStage Speakers": the main output's channels first, then each card's,
+//! clocked by the main output with drift correction on the others. That device becomes the default
+//! output while the app runs, and is removed on quit. engine/speakers.ts maps each speaker to its
+//! channel there.
+//!
 //! On Windows the webview (WebView2) lists every playback device and plays to the chosen one
 //! itself (setSinkId, see engine/audioOutput.ts); this side only lets it see them.
 
@@ -34,7 +41,10 @@ pub struct AudioOutputDevice {
 #[cfg(target_os = "macos")]
 mod mac {
     use super::AudioOutputDevice;
-    use core_foundation::base::TCFType;
+    use core_foundation::array::{CFArray, CFArrayRef};
+    use core_foundation::base::{CFType, TCFType};
+    use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
+    use core_foundation::number::CFNumber;
     use core_foundation::string::{CFString, CFStringRef};
     use std::ffi::c_void;
     use std::sync::Mutex;
@@ -53,6 +63,8 @@ mod mac {
         fn AudioObjectGetPropertyDataSize(id: ObjectId, addr: *const Address, qsize: u32, qdata: *const c_void, size: *mut u32) -> i32;
         fn AudioObjectGetPropertyData(id: ObjectId, addr: *const Address, qsize: u32, qdata: *const c_void, size: *mut u32, data: *mut c_void) -> i32;
         fn AudioObjectSetPropertyData(id: ObjectId, addr: *const Address, qsize: u32, qdata: *const c_void, size: u32, data: *const c_void) -> i32;
+        fn AudioHardwareCreateAggregateDevice(description: CFDictionaryRef, out: *mut ObjectId) -> i32;
+        fn AudioHardwareDestroyAggregateDevice(id: ObjectId) -> i32;
     }
 
     const fn fourcc(s: &[u8; 4]) -> u32 {
@@ -71,6 +83,8 @@ mod mac {
     const TRANSPORT: u32 = fourcc(b"tran");
     const SAMPLE_RATE: u32 = fourcc(b"nsrt");
     const RUNNING_SOMEWHERE: u32 = fourcc(b"gone");
+    /// kAudioAggregateDevicePropertyFullSubDeviceList: the UIDs an aggregate is made of.
+    const SUB_DEVICES: u32 = fourcc(b"grup");
 
     fn addr(selector: u32, scope: u32) -> Address {
         Address { selector, scope, element: 0 }
@@ -160,7 +174,8 @@ mod mac {
     }
 
     pub fn outputs() -> Vec<AudioOutputDevice> {
-        let def = default_output();
+        // While the speakers' combined device is the default, the main output inside it is what the app plays to.
+        let def = default_output().map(|d| combined_main(d).and_then(|uid| id_for_uid(&uid)).unwrap_or(d));
         device_ids()
             .into_iter()
             .filter_map(|id| {
@@ -168,11 +183,15 @@ mod mac {
                 if channels == 0 {
                     return None;
                 }
+                let uid = get_string(id, UID)?;
+                if uid == COMBINED_UID {
+                    return None;
+                }
                 let name = get_string(id, NAME).unwrap_or_else(|| format!("Device {id}"));
                 let manufacturer = get_string(id, MANUFACTURER).unwrap_or_default();
                 let lower = format!("{name} {manufacturer}").to_lowercase();
                 Some(AudioOutputDevice {
-                    uid: get_string(id, UID)?,
+                    uid,
                     dante: lower.contains("dante") || lower.contains("audinate"),
                     transport: transport_name(get_u32(id, TRANSPORT, GLOBAL).unwrap_or(0)).into(),
                     sample_rate: get_f64(id, SAMPLE_RATE, GLOBAL).unwrap_or(0.0),
@@ -188,27 +207,209 @@ mod mac {
 
     /// The Mac's default output before the app first changed it (put back on quit).
     static ORIGINAL: Mutex<Option<String>> = Mutex::new(None);
+    /// The device the app's main sound goes to (chosen in Settings → Audio); None = the Mac's default.
+    static MAIN: Mutex<Option<String>> = Mutex::new(None);
+    /// Other cards the surround speakers use (UIDs).
+    static EXTRAS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    pub const COMBINED_UID: &str = "org.salvation.livestudio.speakers";
+    const COMBINED_NAME: &str = "LiveStage Speakers";
 
     fn id_for_uid(uid: &str) -> Option<ObjectId> {
         device_ids().into_iter().find(|&id| get_string(id, UID).as_deref() == Some(uid))
     }
 
-    pub fn route(uid: &str) -> Result<(), String> {
-        let id = id_for_uid(uid).ok_or_else(|| "That audio device is not connected.".to_string())?;
-        let mut orig = ORIGINAL.lock().unwrap();
-        if orig.is_none() {
-            *orig = default_output().and_then(|d| get_string(d, UID));
+    /// The UIDs an aggregate device is made of, in channel order.
+    fn sub_uids(id: ObjectId) -> Vec<String> {
+        let a = addr(SUB_DEVICES, GLOBAL);
+        let mut arr: CFArrayRef = std::ptr::null();
+        let mut size = std::mem::size_of::<CFArrayRef>() as u32;
+        let err = unsafe { AudioObjectGetPropertyData(id, &a, 0, std::ptr::null(), &mut size, &mut arr as *mut CFArrayRef as *mut c_void) };
+        if err != 0 || arr.is_null() {
+            return Vec::new();
         }
-        set_default_output(id)
+        let arr: CFArray<CFType> = unsafe { CFArray::wrap_under_create_rule(arr) };
+        arr.iter().filter_map(|v| v.downcast::<CFString>().map(|s| s.to_string())).collect()
     }
 
-    /// Put the Mac's default output back to what it was before the app routed it.
+    /// When `id` is the speakers' combined device: the main output inside it (its first device).
+    fn combined_main(id: ObjectId) -> Option<String> {
+        if get_string(id, UID).as_deref() != Some(COMBINED_UID) {
+            return None;
+        }
+        sub_uids(id).into_iter().next()
+    }
+
+    /// The Mac's default output, seen through the combined device (its main output).
+    fn default_uid() -> Option<String> {
+        let d = default_output()?;
+        combined_main(d).or_else(|| get_string(d, UID))
+    }
+
+    fn remember_original() {
+        let mut orig = ORIGINAL.lock().unwrap();
+        if orig.is_none() {
+            *orig = default_uid();
+        }
+    }
+
+    fn cf_str(s: &str) -> CFType {
+        CFString::new(s).as_CFType()
+    }
+
+    fn create_combined(subs: &[String]) -> Result<ObjectId, String> {
+        let list: Vec<CFType> = subs
+            .iter()
+            .enumerate()
+            .map(|(i, uid)| {
+                // Drift correction on every card but the clock (the main output).
+                let pairs: Vec<(CFString, CFType)> = vec![(CFString::new("uid"), cf_str(uid)), (CFString::new("drift"), CFNumber::from(if i == 0 { 0 } else { 1 }).as_CFType())];
+                CFDictionary::from_CFType_pairs(&pairs).as_CFType()
+            })
+            .collect();
+        let pairs: Vec<(CFString, CFType)> = vec![
+            (CFString::new("uid"), cf_str(COMBINED_UID)),
+            (CFString::new("name"), cf_str(COMBINED_NAME)),
+            // Public: the webview plays from another process, which must see it.
+            (CFString::new("private"), CFNumber::from(0).as_CFType()),
+            // Channels side by side (not a multi-output device that mirrors them).
+            (CFString::new("stacked"), CFNumber::from(0).as_CFType()),
+            (CFString::new("subdevices"), CFArray::from_CFTypes(&list).as_CFType()),
+            (CFString::new("master"), cf_str(&subs[0])),
+            (CFString::new("clock"), cf_str(&subs[0])),
+        ];
+        let desc = CFDictionary::from_CFType_pairs(&pairs);
+        let mut id: ObjectId = 0;
+        let err = unsafe { AudioHardwareCreateAggregateDevice(desc.as_concrete_TypeRef(), &mut id) };
+        if err != 0 || id == 0 {
+            return Err(format!("CoreAudio could not combine the sound cards (error {err})"));
+        }
+        // The device settles a moment after it is made.
+        let want: u32 = subs.iter().filter_map(|u| id_for_uid(u)).map(output_channels).sum();
+        for _ in 0..40 {
+            if output_channels(id) >= want {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        Ok(id)
+    }
+
+    fn destroy_combined() {
+        // A crash can leave one behind: remove every device with our UID.
+        for id in device_ids() {
+            if get_string(id, UID).as_deref() == Some(COMBINED_UID) {
+                let err = unsafe { AudioHardwareDestroyAggregateDevice(id) };
+                if err != 0 {
+                    log::warn!("speakers: could not remove the combined device (error {err})");
+                }
+            }
+        }
+    }
+
+    /// One card in the speakers' layout: where its channels start on the default output.
+    #[derive(serde::Serialize, Clone)]
+    #[serde(rename_all = "camelCase")]
+    pub struct LayoutDevice {
+        pub uid: String,
+        pub name: String,
+        pub offset: u32,
+        pub channels: u32,
+    }
+
+    #[derive(serde::Serialize, Clone)]
+    #[serde(rename_all = "camelCase")]
+    pub struct SpeakerLayout {
+        /// The main output first (offset 0), then every other card reached, in channel order.
+        pub devices: Vec<LayoutDevice>,
+        /// The combined device is the default output now.
+        pub combined: bool,
+    }
+
+    /// Make the default output what the app needs: the main output alone, or it combined with the speakers' cards.
+    fn apply() -> Result<SpeakerLayout, String> {
+        let main = MAIN.lock().unwrap().clone().or_else(default_uid).ok_or("No audio output.")?;
+        let main_id = id_for_uid(&main).ok_or_else(|| "That audio device is not connected.".to_string())?;
+        let mut subs = vec![main.clone()];
+        for uid in EXTRAS.lock().unwrap().iter() {
+            if !subs.contains(uid) && id_for_uid(uid).is_some() {
+                subs.push(uid.clone());
+            }
+        }
+        let current = device_ids().into_iter().find(|&id| get_string(id, UID).as_deref() == Some(COMBINED_UID));
+        let combined = if subs.len() > 1 {
+            remember_original();
+            let id = match current {
+                Some(id) if sub_uids(id) == subs => id,
+                _ => {
+                    destroy_combined();
+                    // Every card on the main output's rate, so the combined device runs at one rate.
+                    if let Some(rate) = get_f64(main_id, SAMPLE_RATE, GLOBAL) {
+                        let a = addr(SAMPLE_RATE, GLOBAL);
+                        for uid in &subs[1..] {
+                            if let Some(id) = id_for_uid(uid) {
+                                if get_f64(id, SAMPLE_RATE, GLOBAL) != Some(rate) {
+                                    unsafe { AudioObjectSetPropertyData(id, &a, 0, std::ptr::null(), 8, &rate as *const f64 as *const c_void) };
+                                }
+                            }
+                        }
+                    }
+                    create_combined(&subs)?
+                }
+            };
+            if default_output() != Some(id) {
+                set_default_output(id)?;
+            }
+            true
+        } else {
+            let was_default = current.is_some_and(|c| default_output() == Some(c));
+            if MAIN.lock().unwrap().is_some() || was_default {
+                remember_original();
+                if default_output() != Some(main_id) {
+                    set_default_output(main_id)?;
+                }
+            }
+            if current.is_some() {
+                destroy_combined();
+            }
+            false
+        };
+        let mut offset = 0;
+        let devices = subs
+            .iter()
+            .filter_map(|uid| {
+                let id = id_for_uid(uid)?;
+                let channels = output_channels(id);
+                let d = LayoutDevice { uid: uid.clone(), name: get_string(id, NAME).unwrap_or_default(), offset, channels };
+                offset += channels;
+                Some(d)
+            })
+            .collect();
+        Ok(SpeakerLayout { devices, combined })
+    }
+
+    pub fn route(uid: &str) -> Result<(), String> {
+        id_for_uid(uid).ok_or_else(|| "That audio device is not connected.".to_string())?;
+        *MAIN.lock().unwrap() = Some(uid.to_string());
+        apply().map(|_| ())
+    }
+
+    /// The speakers use these cards besides the main output: combine them (or stop combining).
+    pub fn speaker_devices(uids: Vec<String>) -> Result<SpeakerLayout, String> {
+        *EXTRAS.lock().unwrap() = uids;
+        apply()
+    }
+
+    /// Put the Mac's default output back to what it was before the app routed it, and remove the combined device.
     pub fn restore() -> Result<(), String> {
-        let Some(uid) = ORIGINAL.lock().unwrap().take() else { return Ok(()) };
-        match id_for_uid(&uid) {
+        *MAIN.lock().unwrap() = None;
+        let orig = ORIGINAL.lock().unwrap().take();
+        let res = match orig.as_deref().and_then(id_for_uid) {
             Some(id) => set_default_output(id),
             None => Ok(()),
-        }
+        };
+        destroy_combined();
+        res
     }
 }
 
@@ -324,6 +525,20 @@ pub async fn audio_output_route(uid: String) -> Result<(), String> {
     {
         let _ = uid;
         Err("Native audio routing is only available on macOS; use a web engine output.".into())
+    }
+}
+
+/// macOS: the surround speakers use these cards (UIDs) besides the main output. Returns where each
+/// card's channels start on the default output. Elsewhere: an error (speakers reach other cards there
+/// through the webview).
+#[tauri::command]
+pub async fn audio_speaker_devices(uids: Vec<String>) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "macos")]
+    return off_main(move || mac::speaker_devices(uids).map(|l| serde_json::to_value(l).unwrap_or_default())).await?;
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = uids;
+        Err("Only the macOS app combines sound cards.".into())
     }
 }
 

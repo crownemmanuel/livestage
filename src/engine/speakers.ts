@@ -9,13 +9,16 @@
 //    Soundcard pair "DVS Transmit 3-4"): sent as a mono stream to a small AudioContext of that card's own
 //    (setSinkId), into the chosen channel. That hop adds a few tens of milliseconds next to the main output.
 // A speaker not set up, or whose card is missing, plays on the main output (both channels) so nothing goes silent.
-// The macOS webview only plays to the Mac's default output, so there every speaker is a channel of the main output.
+// The macOS webview only plays to the Mac's default output, so there a speaker on another card (a Focusrite,
+// headphones) is reached by combining cards: the app joins the main output and those cards into one device,
+// "LiveStage Speakers" (src-tauri audio.rs), made the default while the app runs: the main output's channels
+// first, then each card's. A speaker there is a channel of that device, at its card's offset.
 //
 // The setup is machine-local (a Dante card on one computer is not on another): localStorage, followed by every
 // window through the storage event, like the main output (audioOutput.ts).
 
 import type { SpeakerId } from "@/core/types";
-import { getAudioRoute, nativeRouting, onAudioRouteChange, revealWebOutputNames } from "./audioOutput";
+import { getAudioRoute, nativeOutputs, nativeRouting, onAudioRouteChange, revealWebOutputNames } from "./audioOutput";
 
 export const SPEAKERS: { id: SpeakerId; label: string; short: string }[] = [
   { id: "left", label: "Left", short: "L" },
@@ -31,7 +34,7 @@ export const speakerLabel = (id: SpeakerId) => SPEAKERS.find((s) => s.id === id)
 const PAIR: Record<SpeakerId, SpeakerId> = { left: "right", right: "left", back1: "back2", back2: "back1" };
 const SIDE: Record<SpeakerId, 0 | 1> = { left: 0, right: 1, back1: 0, back2: 1 };
 
-/** Where one speaker plays: `device` "" = the main output, else a web output's deviceId; `channel` 0-based. */
+/** Where one speaker plays: `device` "" = the main output, else a web output's deviceId (a CoreAudio UID on the Mac); `channel` 0-based. */
 export interface SpeakerSetup {
   device: string;
   /** The device's name when chosen (shown while it is away). */
@@ -83,6 +86,34 @@ function changed() {
 
 /** Whether a speaker can be on a sound card other than the main output (the webview can play to a chosen device). */
 export const otherDevicesSupported = !nativeRouting && typeof AudioContext !== "undefined" && "setSinkId" in AudioContext.prototype;
+
+/** The Mac: a speaker can be on another card, by combining it with the main output (see the top of this file). */
+export const nativeCards = nativeRouting;
+/** Whether a speaker can be on a card other than the main output, one way or the other. */
+export const otherCardsSupported = otherDevicesSupported || nativeCards;
+
+/** The Mac: where each card's channels start on the default output (the main output first, at 0). */
+export interface CardLayout {
+  devices: { uid: string; name: string; offset: number; channels: number }[];
+  combined: boolean;
+}
+let layout: CardLayout | null = null;
+export const cardLayout = () => layout;
+
+/** Ask the native side to combine the cards these speakers use with the main output (or stop combining). */
+async function combineCards(setup: SpeakerMap): Promise<CardLayout> {
+  const uids = [...new Set(SPEAKER_IDS.map((id) => setup[id]?.device).filter((d): d is string => !!d))];
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<CardLayout>("audio_speaker_devices", { uids });
+}
+
+/** The channel of the default output a speaker is on (the Mac); "missing" = its card is not reached, "channel" = the card has no such channel. */
+function nativeChannel(s: SpeakerSetup, lay: CardLayout | null): number | "missing" | "channel" {
+  if (!s.device) return s.channel;
+  const d = lay?.devices.find((x) => x.uid === s.device);
+  if (!d) return "missing";
+  return s.channel < d.channels ? d.offset + s.channel : "channel";
+}
 
 type SinkableCtx = AudioContext & { setSinkId?: (id: string) => Promise<void> };
 
@@ -240,11 +271,29 @@ async function build() {
     }
   }
 
+  // The Mac: combine the speakers' cards with the main output (only the window that plays the show's sound does).
+  let lay: CardLayout | null = null;
+  if (nativeCards && host) {
+    const was = layout;
+    try {
+      lay = await combineCards(setup);
+    } catch (e) {
+      console.warn("speakers: could not combine sound cards", e);
+    }
+    layout = lay;
+    // The webview follows the new default output a moment later: wait before reading its channels.
+    const same = (a: CardLayout | null, b: CardLayout | null) => JSON.stringify(a?.devices.map((d) => d.uid) ?? []) === JSON.stringify(b?.devices.map((d) => d.uid) ?? []);
+    if (lay && !same(was, lay)) await new Promise((r) => setTimeout(r, 500));
+  }
+  const chanOf = (s: SpeakerSetup) => (nativeCards ? nativeChannel(s, lay) : s.device ? "missing" : s.channel);
+
   // The main output: as many channels as its speakers need (its own two at least).
   let need = 2;
   for (const id of SPEAKER_IDS) {
     const s = setup[id];
-    if (s && !s.device) need = Math.max(need, s.channel + 1);
+    if (!s) continue;
+    const c = chanOf(s);
+    if (typeof c === "number" && (!s.device || nativeCards)) need = Math.max(need, c + 1);
   }
   const max = Math.max(2, ac.destination.maxChannelCount || 2);
   const n = Math.min(need, max);
@@ -280,7 +329,18 @@ async function build() {
       state[id] = why;
     };
     if (!s) toMain("fallback: not set up");
-    else if (!s.device) {
+    else if (nativeCards && s.device) {
+      if (!host) toMain("fallback: not the audio host");
+      else {
+        const c = chanOf(s);
+        if (c === "missing") toMain("fallback: device missing");
+        else if (c === "channel" || c >= merger.numberOfInputs) toMain("fallback: channel missing");
+        else {
+          g.speakerIn[id].connect(merger, 0, c);
+          state[id] = "ok";
+        }
+      }
+    } else if (!s.device) {
       if (s.channel < merger.numberOfInputs) {
         g.speakerIn[id].connect(merger, 0, s.channel);
         state[id] = "main output";
@@ -320,7 +380,21 @@ export function startSpeakers(): () => void {
     if (graph.buses.length || Object.values(graph.state).includes("fallback: device missing")) refreshSpeakers();
   };
   navigator.mediaDevices?.addEventListener?.("devicechange", onDevices);
+  // The Mac: a speaker's card plugged in or pulled out changes the combined device.
+  let seen = "";
+  const poll = nativeCards
+    ? setInterval(async () => {
+        const setup = getSpeakerSetup();
+        const used = SPEAKER_IDS.map((id) => setup[id]?.device).filter(Boolean);
+        if (!used.length && !layout?.combined) return;
+        const present = (await nativeOutputs()).map((o) => o.uid);
+        const key = used.filter((u) => present.includes(u!)).join("|");
+        if (seen && key !== seen) refreshSpeakers();
+        seen = key;
+      }, 3000)
+    : undefined;
   return () => {
+    clearInterval(poll);
     window.removeEventListener("storage", onStorage);
     offRoute();
     navigator.mediaDevices?.removeEventListener?.("devicechange", onDevices);
@@ -335,13 +409,27 @@ export function startSpeakers(): () => void {
  */
 export async function testSpeaker(id: SpeakerId, setup: SpeakerSetup | undefined = getSpeakerSetup()[id]): Promise<void> {
   if (!setup) throw new Error(`${speakerLabel(id)} is not set up: it plays on the main output.`);
+  let channel = setup.channel;
+  if (nativeCards && setup.device) {
+    // On the Mac the card is a part of the combined default output: make sure it is in it, then find its channel.
+    const lay = (layout = await combineCards({ ...getSpeakerSetup(), [id]: setup }));
+    const c = nativeChannel(setup, lay);
+    if (c === "missing") throw new Error(`${setup.deviceName ?? "That sound card"} is not connected.`);
+    if (c === "channel") throw new Error(`${setup.deviceName ?? "That sound card"} has ${lay.devices.find((d) => d.uid === setup.device)?.channels ?? 0} channels: there is no channel ${setup.channel + 1}.`);
+    channel = c;
+  }
   const ctx = new AudioContext();
   try {
-    const sink = setup.device || mainWebSink();
+    const sink = (otherDevicesSupported && setup.device) || mainWebSink();
     if (sink) await sinkTo(ctx, sink);
     const max = ctx.destination.maxChannelCount || 2;
-    if (setup.channel >= max) throw new Error(`${setup.device ? (setup.deviceName ?? "That sound card") : "The main output"} has ${max} channel${max === 1 ? "" : "s"}: there is no channel ${setup.channel + 1}.`);
-    const n = Math.max(2, setup.channel + 1);
+    if (channel >= max)
+      throw new Error(
+        nativeCards && setup.device
+          ? `The combined output shows ${max} channels to the app, not yet ${channel + 1}: try again in a moment.`
+          : `${setup.device ? (setup.deviceName ?? "That sound card") : "The main output"} has ${max} channel${max === 1 ? "" : "s"}: there is no channel ${setup.channel + 1}.`,
+      );
+    const n = Math.max(2, channel + 1);
     ctx.destination.channelCount = n;
     ctx.destination.channelCountMode = "explicit";
     ctx.destination.channelInterpretation = "discrete";
@@ -365,7 +453,7 @@ export async function testSpeaker(id: SpeakerId, setup: SpeakerSetup | undefined
       gain.gain.setValueAtTime(0.0001, at);
       gain.gain.exponentialRampToValueAtTime(0.5, at + 0.03);
       gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.4);
-      src.connect(gain).connect(merger, 0, setup.channel);
+      src.connect(gain).connect(merger, 0, channel);
       src.start(at);
     }
     await new Promise((r) => setTimeout(r, 1400));

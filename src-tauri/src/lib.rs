@@ -172,6 +172,7 @@ pub fn run() {
             audio::audio_outputs,
             audio::audio_output_route,
             audio::audio_output_restore,
+            audio::audio_speaker_devices,
             audio::audio_asio_drivers,
             stagenet::stagenet_start,
             stagenet::stagenet_send,

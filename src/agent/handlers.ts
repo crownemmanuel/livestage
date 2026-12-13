@@ -40,7 +40,7 @@ import { defaultSurfaceButtons, defaultSurfaceStrips, getSurfaceSettings, inject
 import { filePos, lifePlaying, soundLives } from "@/core/music";
 import { chaseMusicOn, musicAt, soundDuration } from "@/engine/musicChase";
 import { DANTE_WDM_STEPS, danteAsioOnly, getAudioRoute, nativeOutputs, setAudioRoute, webDefaultName, webOutputs, webOutputsHidden, type AudioRoute } from "@/engine/audioOutput";
-import { getSpeakerSetup, isSpeakerId, otherDevicesSupported, setSpeakerSetup, SPEAKER_IDS, testSpeaker, type SpeakerMap } from "@/engine/speakers";
+import { cardLayout, getSpeakerSetup, isSpeakerId, nativeCards, otherDevicesSupported, setSpeakerSetup, SPEAKER_IDS, speakerStates, testSpeaker, type SpeakerMap } from "@/engine/speakers";
 import { cancelPending, cueControl, pendingCount, playAnnouncement, previewAtStep, previewAtTime, runCue, runTimer, stopAnnouncement, takeScene } from "@/engine/operator";
 import { layoutScene } from "@/engine/timeline";
 import { requestSnap } from "@/render/snap";
@@ -1168,7 +1168,12 @@ export const handlers: Record<AgentCommand, Handler> = {
   },
 
   async speakers(a) {
-    const web = otherDevicesSupported ? await webOutputs() : [];
+    // The cards a speaker can be on besides the main output: web outputs (Windows) or the Mac's own devices (combined with the main output).
+    const web = otherDevicesSupported
+      ? (await webOutputs()).map((o) => ({ id: o.deviceId, name: o.label, dante: o.dante }))
+      : nativeCards
+        ? (await nativeOutputs()).filter((o) => !o.isDefault).map((o) => ({ id: o.uid, name: o.name, dante: o.dante, channels: o.channels }))
+        : [];
     if (a.set !== undefined) {
       if (!isObj(a.set)) throw new Error("set must be an object: {left: {device, channel}, back1: null, …}");
       const next: SpeakerMap = { ...getSpeakerSetup() };
@@ -1184,10 +1189,10 @@ export const handlers: Record<AgentCommand, Handler> = {
         const dev = String((v as Args).device ?? "main");
         if (dev.toLowerCase() === "main" || dev === "") next[id] = { device: "", channel: ch - 1 };
         else {
-          if (!otherDevicesSupported) throw new Error("This computer can only play to the main output: use device \"main\" and one of its channels.");
-          const w = web.find((o) => o.deviceId === dev || o.label.toLowerCase() === dev.toLowerCase());
-          if (!w) throw new Error(`No audio output "${dev}". Outputs: ${web.map((o) => o.label).join(", ") || "none listed"}`);
-          next[id] = { device: w.deviceId, deviceName: w.label, channel: ch - 1 };
+          if (!otherDevicesSupported && !nativeCards) throw new Error("This computer can only play to the main output: use device \"main\" and one of its channels.");
+          const w = web.find((o) => o.id === dev || o.name.toLowerCase() === dev.toLowerCase());
+          if (!w) throw new Error(`No audio output "${dev}". Outputs: ${web.map((o) => o.name).join(", ") || "none listed"}`);
+          next[id] = { device: w.id, deviceName: w.name, channel: ch - 1 };
         }
       }
       setSpeakerSetup(next);
@@ -1197,18 +1202,21 @@ export const handlers: Record<AgentCommand, Handler> = {
       await testSpeaker(a.test);
     }
     const setup = getSpeakerSetup();
+    if (a.set !== undefined) await new Promise((r) => setTimeout(r, 900)); // let the graph (and a combined device) settle
+    const states = speakerStates();
     return {
       speakers: Object.fromEntries(
         SPEAKER_IDS.map((id) => {
           const s = setup[id];
           if (!s) return [id, null];
-          const name = s.device ? (web.find((o) => o.deviceId === s.device)?.label ?? s.deviceName ?? s.device) : "main";
-          return [id, { device: name, ...(s.device ? { deviceId: s.device, connected: !otherDevicesSupported ? false : web.some((o) => o.deviceId === s.device) } : {}), channel: s.channel + 1 }];
+          const name = s.device ? (web.find((o) => o.id === s.device)?.name ?? s.deviceName ?? s.device) : "main";
+          return [id, { device: name, ...(s.device ? { deviceId: s.device, connected: web.some((o) => o.id === s.device) } : {}), channel: s.channel + 1, state: states[id] }];
         }),
       ),
       mainOutput: getAudioRoute()?.name ?? "computer default",
-      otherDevices: otherDevicesSupported,
-      outputs: web.map((o) => ({ deviceId: o.deviceId, name: o.label, dante: o.dante })),
+      otherDevices: otherDevicesSupported || nativeCards,
+      ...(nativeCards ? { combined: cardLayout() } : {}),
+      outputs: web.map((o) => ({ deviceId: o.id, name: o.name, dante: o.dante, ...("channels" in o ? { channels: o.channels } : {}) })),
       ...(a.test ? { tested: a.test } : {}),
     };
   },
