@@ -40,7 +40,7 @@ import { defaultSurfaceButtons, defaultSurfaceStrips, getSurfaceSettings, inject
 import { filePos, lifePlaying, soundLives } from "@/core/music";
 import { chaseMusicOn, musicAt, soundDuration } from "@/engine/musicChase";
 import { DANTE_WDM_STEPS, danteAsioOnly, getAudioRoute, nativeOutputs, setAudioRoute, webDefaultName, webOutputs, webOutputsHidden, type AudioRoute } from "@/engine/audioOutput";
-import { cardLayout, getSpeakerSetup, isSpeakerId, nativeCards, otherDevicesSupported, setSpeakerSetup, SPEAKER_IDS, speakerStates, testSpeaker, type SpeakerMap } from "@/engine/speakers";
+import { cardLayout, getSpeakerSetup, isSpeakerId, nativeCards, otherDevicesSupported, setSpeakerSetup, SPEAKER_IDS, SPEAKERS, speakerLevel, speakerMixKey, speakerStates, testSpeaker, type SpeakerMap } from "@/engine/speakers";
 import { cancelPending, cueControl, pendingCount, playAnnouncement, previewAtStep, previewAtTime, runCue, runTimer, stopAnnouncement, takeScene } from "@/engine/operator";
 import { layoutScene } from "@/engine/timeline";
 import { requestSnap } from "@/render/snap";
@@ -1020,14 +1020,21 @@ export const handlers: Record<AgentCommand, Handler> = {
       const playing = liveAudioSources();
       const asset = S().assets.find((x) => x.id === a.source || x.name.toLowerCase() === want);
       const comp = S().program.runtime?.scene.components.find((c) => c.id === a.source || c.name.toLowerCase() === want);
+      // A surround speaker: "back1", "Back 1", "speaker:back1".
+      const spk = SPEAKERS.find((x) => [x.id, x.label.toLowerCase(), speakerMixKey(x.id)].includes(want));
       const key =
+        (spk && speakerMixKey(spk.id)) ??
         playing.find((x) => x.key === a.source || x.name.toLowerCase() === want)?.key ??
         (a.source.startsWith("sound:") ? a.source : asset && asset.type === "audio" ? `sound:${asset.id}` : comp?.id);
       if (!key) throw new Error(`No audio source "${a.source}". Call mixer without arguments to list what is playing.`);
       S().setMix(key, clamp(a.volume, 0, 1));
     }
     const m = useMeters.getState();
-    return { sources: liveAudioSources().map((x) => ({ ...x, level: round(x.level, 2), signal: meterLevel(m, x.key) })), trims: S().program.mix ?? {} };
+    return {
+      sources: liveAudioSources().map((x) => ({ ...x, level: round(x.level, 2), signal: meterLevel(m, x.key) })),
+      speakers: Object.fromEntries(SPEAKER_IDS.map((id) => [id, round(speakerLevel(id), 2)])),
+      trims: S().program.mix ?? {},
+    };
   },
 
   fader_controller(a) {

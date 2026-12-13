@@ -14,10 +14,14 @@
 // "LiveStage Speakers" (src-tauri audio.rs), made the default while the app runs: the main output's channels
 // first, then each card's. A speaker there is a channel of that device, at its card's offset.
 //
+// Each speaker has a level of its own (the live mixer's "speaker:<id>" trim, saved with the show like the other
+// sound levels): it scales everything sent to that speaker, whatever card it is on.
+//
 // The setup is machine-local (a Dante card on one computer is not on another): localStorage, followed by every
 // window through the storage event, like the main output (audioOutput.ts).
 
 import type { SpeakerId } from "@/core/types";
+import { useShow } from "@/store/show";
 import { getAudioRoute, nativeOutputs, nativeRouting, onAudioRouteChange, revealWebOutputNames } from "./audioOutput";
 
 export const SPEAKERS: { id: SpeakerId; label: string; short: string }[] = [
@@ -29,6 +33,24 @@ export const SPEAKERS: { id: SpeakerId; label: string; short: string }[] = [
 export const SPEAKER_IDS = SPEAKERS.map((s) => s.id);
 export const isSpeakerId = (v: unknown): v is SpeakerId => typeof v === "string" && (SPEAKER_IDS as string[]).includes(v);
 export const speakerLabel = (id: SpeakerId) => SPEAKERS.find((s) => s.id === id)?.label ?? id;
+
+/** The live mixer key of a speaker's level (ProgramState.mix / Project.mix). */
+export const speakerMixKey = (id: SpeakerId) => `speaker:${id}`;
+/** A speaker's level now, 0..1 (1 = untouched). */
+export const speakerLevel = (id: SpeakerId) => useShow.getState().program.mix?.[speakerMixKey(id)] ?? 1;
+
+/** Follow each speaker's level on its input (a short glide, so a fader move never clicks). */
+function applySpeakerLevels() {
+  const g = graph;
+  if (!g) return;
+  for (const id of SPEAKER_IDS) {
+    const v = speakerLevel(id);
+    const p = g.speakerIn[id].gain;
+    if (Math.abs(p.value - v) < 1e-4) continue;
+    p.cancelScheduledValues(g.ac.currentTime);
+    p.setTargetAtTime(v, g.ac.currentTime, 0.02);
+  }
+}
 
 /** Sent to both of a pair, the first plays the sound's left channel and the second its right. */
 const PAIR: Record<SpeakerId, SpeakerId> = { left: "right", right: "left", back1: "back2", back2: "back1" };
@@ -160,6 +182,7 @@ interface Graph {
 export type SpeakerState = "main output" | "fallback: not set up" | "fallback: channel missing" | "fallback: device missing" | "fallback: unsupported" | "fallback: not the audio host" | "ok";
 
 let graph: Graph | null = null;
+let levelsOff: (() => void) | null = null;
 let isHost: () => boolean = () => false;
 let building: Promise<void> = Promise.resolve();
 
@@ -188,6 +211,11 @@ export function attachSpeakers(ac: AudioContext, host: () => boolean) {
   mainIn.connect(mainSplit);
   const speakerIn = Object.fromEntries(SPEAKER_IDS.map((id) => [id, mono(ac)])) as Record<SpeakerId, GainNode>;
   graph = { ac, mainIn, mainSplit, mainMerger: null, speakerIn, buses: [], state: {} };
+  for (const id of SPEAKER_IDS) speakerIn[id].gain.value = speakerLevel(id);
+  levelsOff?.();
+  levelsOff = useShow.subscribe((s, prev) => {
+    if (s.program.mix !== prev.program.mix) applySpeakerLevels();
+  });
   // Before the first rebuild (it waits on devices), everything plays on the main output.
   mainIn.connect(ac.destination);
   for (const id of SPEAKER_IDS) speakerIn[id].connect(mainIn);

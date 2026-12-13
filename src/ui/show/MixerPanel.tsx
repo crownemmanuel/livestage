@@ -3,7 +3,7 @@
 // in the show file (Project.mix).
 
 import { useEffect, useRef, useState } from "react";
-import { AudioLines, ChevronDown, ChevronRight, Clapperboard, Film, Mic, Mountain, Music, RotateCcw, SlidersVertical, Sparkles, Trees, Volume2, VolumeX } from "lucide-react";
+import { AudioLines, ChevronDown, ChevronRight, Clapperboard, Film, Mic, Mountain, Music, RotateCcw, SlidersVertical, Sparkles, Speaker, Trees, Volume2, VolumeX } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { cn } from "@/lib/utils";
@@ -11,6 +11,8 @@ import { liveAudioSources, type MixSource } from "@/engine/mixer";
 import { METER_FLOOR_DB, meterLevel, requestMeters, useMeters } from "@/engine/meters";
 import { useShow } from "@/store/show";
 import { useProject } from "@/store/project";
+import { SPEAKERS, speakerMixKey } from "@/engine/speakers";
+import type { SpeakerId } from "@/core/types";
 import { InfoTip } from "../kit";
 import { ControllerViewButton } from "../io/ControllerView";
 
@@ -68,7 +70,7 @@ export function MixerPanel() {
           <span className="text-[12px] text-muted-foreground">{sources.length ? `${sources.length} playing` : "nothing playing"}</span>
         </button>
         <InfoTip side="left">
-          Every sound on the live wall right now: music (violet), voice (blue), ambience (green), effects (orange) and video with its sound on (amber). The speakers it plays on are chosen under Settings → Audio output. Each fader trims that source on the speakers (100% = as designed). The levels are saved in the show file, so they stay through takes and reloads,
+          Every sound on the live wall right now: music (violet), voice (blue), ambience (green), effects (orange) and video with its sound on (amber). The speakers it plays on are chosen under Settings → Audio output. Each fader trims that source on the speakers (100% = as designed). Speakers, below: the level of everything sent to each surround speaker (a sound cue&apos;s L / R / B1 / B2, an announcement, thunder); sound on Main is not touched. The levels are saved in the show file, so they stay through takes and reloads,
           come back the next time the same sound or video plays, and travel with show packages and cloud sync (taking in a version whose levels differ from the ones set here asks which to keep).
         </InfoTip>
         <ControllerViewButton className="ml-auto" />
@@ -140,7 +142,47 @@ export function MixerPanel() {
           })}
         </div>
       )}
+      {open && <SpeakerFaders />}
     </section>
+  );
+}
+
+/** One fader per surround speaker: the level of everything sent to it (engine/speakers.ts). Always shown, playing or not. */
+function SpeakerFaders() {
+  const mix = useShow((s) => s.program.mix);
+  const setMix = useShow.getState().setMix;
+  const last = useRef(new Map<SpeakerId, number>());
+  return (
+    <div className="space-y-1 border-t border-border/60 px-3 pt-2 pb-3">
+      <div className="text-[11px] font-medium text-muted-foreground" title="Everything sent to each surround speaker (Settings → Audio → Surround speakers). Sound on Main is not touched.">Speakers</div>
+      {SPEAKERS.map(({ id, label }) => {
+        const key = speakerMixKey(id);
+        const level = mix?.[key] ?? 1;
+        const muted = level <= 0.001;
+        return (
+          <div key={id} className="grid grid-cols-[1.5rem_3.6rem_minmax(0,1fr)_2.6rem] items-center gap-x-2">
+            <Button
+              variant="ghost"
+              size="icon"
+              className={cn("size-6", muted && "text-live")}
+              title={muted ? `Unmute ${label}` : `Mute ${label}`}
+              onClick={() => {
+                if (muted) setMix(key, last.current.get(id) ?? 1);
+                else {
+                  last.current.set(id, level);
+                  setMix(key, 0);
+                }
+              }}
+            >
+              {muted ? <VolumeX className="size-3.5" /> : <Speaker className="size-3.5 text-cyan-400" />}
+            </Button>
+            <span className="truncate text-[12px] text-foreground/85">{label}</span>
+            <Slider value={[level]} min={0} max={1} step={0.01} onValueChange={(v) => setMix(key, v[0])} aria-label={`${label} speaker level`} />
+            <span className={cn("text-right text-[12px] tabular", level < 1 ? "text-foreground" : "text-muted-foreground")}>{Math.round(level * 100)}%</span>
+          </div>
+        );
+      })}
+    </div>
   );
 }
 

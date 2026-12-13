@@ -11,7 +11,8 @@ import { playingCueSounds, soundMixKey } from "./audio";
 export interface MixSource {
   /** Mixer key (ProgramState.mix). */
   key: string;
-  kind: "sound" | "video" | "background" | "videoActor";
+  /** speaker: a surround speaker's level (fader controller strips only; never in liveAudioSources). */
+  kind: "sound" | "video" | "background" | "videoActor" | "speaker";
   /** Cue sounds: music, voice, ambience or effect (the asset's `audioRole`, or guessed from its name). */
   role?: AudioRole | null;
   name: string;

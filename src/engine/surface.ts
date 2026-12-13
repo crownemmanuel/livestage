@@ -4,7 +4,7 @@
 // strip buttons notes), and any controller can be learned instead.
 //
 // Each strip drives one target: a kind of sound (music, voice, ambience, effects, other sounds, video
-// sound), every source (master), the Nth source playing (in the order Live audio lists them) or one named
+// sound), every source (master), one surround speaker (everything sent to it), the Nth source playing (in the order Live audio lists them) or one named
 // source. A strip over several sources moves them together and keeps their balance (like a VCA): the
 // strip's level is the loudest of them.
 //
@@ -23,11 +23,12 @@
 
 import { create } from "zustand";
 import { isTauri } from "@/core/platform";
-import type { IoAction } from "@/core/types";
+import type { IoAction, SpeakerId } from "@/core/types";
 import { sceneNow } from "@/core/clock";
 import { nextCueIsAuto } from "@/core/runtime";
 import { useShow } from "@/store/show";
 import { liveAudioSources, type MixSource } from "./mixer";
+import { isSpeakerId, SPEAKER_IDS, speakerLabel, speakerLevel, speakerMixKey } from "./speakers";
 import { dispatchIoAction, ioLog, useIo } from "./io";
 
 // ---------------------------------------------------------------- setup
@@ -40,6 +41,8 @@ export type SurfaceTarget =
   /** Every playing source of these kinds. */
   | { type: "group"; groups: SurfaceGroup[] }
   | { type: "master" }
+  /** One surround speaker's level: everything sent to it (Settings → Audio → Surround speakers). */
+  | { type: "speaker"; speaker: SpeakerId }
   /** The Nth source playing (0-based), in the order the Live audio panel lists them. */
   | { type: "slot"; index: number }
   /** One source by mixer key ("sound:<assetId>" or a component id), when it plays. */
@@ -123,7 +126,7 @@ export const STARRYCTRL = {
   shift: null,
 };
 
-/** STARRYCTRL layout: faders 1-3 = music, ambience, voice + video sound (the rest after), 8 = master; knobs = each source playing; □ lights while a strip has sound. */
+/** STARRYCTRL layout: faders 1-5 = music, ambience, voice + video sound, effects, other; 6 = Back 1 (back left) speaker, 7 = Back 2 (back right), 8 = master; knobs = each source playing; □ lights while a strip has sound. */
 export function defaultSurfaceStrips(): SurfaceStrip[] {
   const faders: (SurfaceTarget | null)[] = [
     { type: "group", groups: ["music"] },
@@ -131,8 +134,8 @@ export function defaultSurfaceStrips(): SurfaceStrip[] {
     { type: "group", groups: ["voice", "video"] },
     { type: "group", groups: ["sfx"] },
     { type: "group", groups: ["other"] },
-    null,
-    null,
+    { type: "speaker", speaker: "back1" },
+    { type: "speaker", speaker: "back2" },
     { type: "master" },
   ];
   const strips: SurfaceStrip[] = faders.map((target, i) => ({
@@ -169,6 +172,10 @@ const int7 = (v: unknown, max = 127) => (Number.isInteger(v) && (v as number) >=
 export function normalizeTarget(v: unknown): SurfaceTarget | null {
   if (!isObj(v)) return null;
   if (v.type === "master") return { type: "master" };
+  if (v.type === "speaker") {
+    if (isSpeakerId(v.speaker)) return { type: "speaker", speaker: v.speaker };
+    throw new Error(`Bad speaker ${JSON.stringify(v.speaker)}: ${SPEAKER_IDS.join(", ")}.`);
+  }
   if (v.type === "group") {
     const list = Array.isArray(v.groups) ? v.groups : [v.group];
     const groups = SURFACE_GROUPS.filter((g) => list.includes(g));
@@ -176,7 +183,7 @@ export function normalizeTarget(v: unknown): SurfaceTarget | null {
   }
   if (v.type === "slot" && int7(v.index, 63) !== null) return { type: "slot", index: v.index as number };
   if (v.type === "source" && typeof v.key === "string" && v.key) return { type: "source", key: v.key, ...(typeof v.name === "string" ? { name: v.name } : {}) };
-  throw new Error(`Bad strip target ${JSON.stringify(v)}: {type:"group",groups:[${SURFACE_GROUPS.map((g) => `"${g}"`).join("|")}, ...]}, {type:"master"}, {type:"slot",index} or {type:"source",key}.`);
+  throw new Error(`Bad strip target ${JSON.stringify(v)}: {type:"group",groups:[${SURFACE_GROUPS.map((g) => `"${g}"`).join("|")}, ...]}, {type:"master"}, {type:"speaker",speaker:"back1"}, {type:"slot",index} or {type:"source",key}.`);
 }
 
 export function normalizeControl(v: unknown): SurfaceControl | null {
@@ -243,10 +250,25 @@ export function normalizeSurfaceSettings(v: unknown): SurfaceSettings {
   };
 }
 
+const SPEAKERS_ADDED = "sls.surface.speakers";
+
 function loadSettings(): SurfaceSettings {
   try {
     const raw = localStorage.getItem(KEY);
-    return raw ? normalizeSurfaceSettings(JSON.parse(raw)) : defaultSurfaceSettings();
+    if (!raw) return defaultSurfaceSettings();
+    const s = normalizeSurfaceSettings(JSON.parse(raw));
+    // Setups saved before speaker faders: faders 6 and 7, when unused, become Back 1 and Back 2 (once).
+    if (!localStorage.getItem(SPEAKERS_ADDED)) {
+      localStorage.setItem(SPEAKERS_ADDED, "1");
+      const fill = (id: string, speaker: SpeakerId) => {
+        const st = s.strips.find((x) => x.id === id);
+        if (st && !st.target) st.target = { type: "speaker", speaker };
+      };
+      fill("fader6", "back1");
+      fill("fader7", "back2");
+      localStorage.setItem(KEY, JSON.stringify(s));
+    }
+    return s;
   } catch {
     return defaultSurfaceSettings();
   }
@@ -303,6 +325,7 @@ export function suggestSurfacePort(names: string[]): string | null {
 export function targetLabel(t: SurfaceTarget | null): string {
   if (!t) return "Not used";
   if (t.type === "master") return "Master (everything)";
+  if (t.type === "speaker") return `${speakerLabel(t.speaker)} speaker`;
   if (t.type === "group") return t.groups.map((g) => GROUP_LABEL[g]).join(" + ");
   if (t.type === "slot") return `Playing #${t.index + 1}`;
   return t.name ?? t.key;
@@ -335,6 +358,11 @@ const knownGroup = (s: MixSource): SurfaceGroup => {
 function membersOf(t: SurfaceTarget | null, sources: MixSource[]): MixSource[] {
   if (!t) return [];
   if (t.type === "master") return sources;
+  // A speaker is always there, playing or not: its fader works at any time.
+  if (t.type === "speaker") {
+    const key = speakerMixKey(t.speaker);
+    return [{ key, kind: "speaker", name: `${speakerLabel(t.speaker)} speaker`, level: speakerLevel(t.speaker), designed: 1 }];
+  }
   if (t.type === "group") return sources.filter((s) => t.groups.includes(knownGroup(s)));
   if (t.type === "slot") return sources[t.index] ? [sources[t.index]] : [];
   return sources.filter((s) => s.key === t.key);
@@ -431,6 +459,8 @@ function mutePressed(strip: SurfaceStrip) {
 }
 
 function soloPressed(strip: SurfaceStrip) {
+  // Solo picks sources; a speaker is a bus over them, so its Solo does nothing.
+  if (strip.target?.type === "speaker") return;
   if (soloed.has(strip.id)) soloed.delete(strip.id);
   else soloed.add(strip.id);
   enforceSolo(liveAudioSources());
@@ -689,7 +719,7 @@ function tick() {
     push(strip.level, L ?? st.phys ?? 0);
     push(strip.mute, members.length && members.every((m) => m.level <= EPS) ? 1 : 0);
     push(strip.solo, soloed.has(strip.id) ? 1 : 0);
-    push(strip.active, members.length ? 1 : 0);
+    push(strip.active, strip.target?.type === "speaker" ? ((L ?? 0) > EPS ? 1 : 0) : members.length ? 1 : 0);
   }
   if (settings.feedback && output) {
     // GO's light: on while the next cue waits for GO (the button only works then). Other buttons' lights are left to the controller.

@@ -30,6 +30,7 @@ import {
   type SurfaceStripView,
   type SurfaceTarget,
 } from "@/engine/surface";
+import { SPEAKERS } from "@/engine/speakers";
 import { SelectBox } from "../fields";
 import { ControllerViewButton } from "./ControllerView";
 
@@ -43,6 +44,7 @@ function targetOptions(strip: SurfaceStrip) {
   opts.push({ value: targetValue({ type: "group", groups: ["voice", "video"] }), label: "Voice + Video sound (all playing)" });
   opts.push({ value: targetValue({ type: "group", groups: ["sfx", "other"] }), label: "Effects + Other sounds (all playing)" });
   opts.push({ value: targetValue({ type: "master" }), label: "Master (everything)" });
+  for (const sp of SPEAKERS) opts.push({ value: targetValue({ type: "speaker", speaker: sp.id }), label: `${sp.label} speaker (everything sent to it)` });
   for (let i = 0; i < 8; i++) opts.push({ value: targetValue({ type: "slot", index: i }), label: `Playing #${i + 1}` });
   const playing = liveAudioSources();
   for (const s of playing) opts.push({ value: targetValue({ type: "source", key: s.key, name: s.name }), label: `Only: ${s.name}` });

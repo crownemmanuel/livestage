@@ -48,6 +48,7 @@ function tone(strip: SurfaceStrip | undefined): string {
   const t = strip?.target;
   if (!t) return "text-muted-foreground";
   if (t.type === "master") return "text-live";
+  if (t.type === "speaker") return "text-cyan-400";
   if (t.type === "group") {
     const g = t.groups[0];
     return g === "music" ? "text-violet-400" : g === "voice" ? "text-sky-400" : g === "ambience" ? "text-emerald-400" : g === "sfx" ? "text-orange-400" : g === "video" ? "text-armed" : "text-foreground/80";
