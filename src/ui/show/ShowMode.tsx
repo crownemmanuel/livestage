@@ -42,6 +42,7 @@ import {
   AlertTriangle,
   VolumeX,
   CircleHelp,
+  Projector,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -478,6 +479,7 @@ const ACTION_ICON: Record<CueAction["type"], typeof Play> = {
   takeScene: ArrowRightLeft,
   clip: Clapperboard,
   blackout: Moon,
+  bridge: Projector,
   clock: Snowflake,
   sound: Volume2,
   "audio.fade": VolumeX,
@@ -785,6 +787,8 @@ export function describeAction(a: import("@/core/types").CueAction): string {
       return a.clipId ? `play clip${d}` : `clear video actor${d}`;
     case "blackout":
       return `${a.on ? "blackout" : "lights up"} (${a.fade}s)${d}`;
+    case "bridge":
+      return `bridge: ${a.op === "black" ? "black" : a.op === "scene" ? "scene's image" : (useProject.getState().project.assets.find((x) => x.id === a.assetId)?.name ?? "image")} (${a.fade}s)${d}`;
     case "clock":
       return `${a.op === "pause" ? "freeze" : a.op === "resume" ? "resume" : "freeze/resume"}${d}`;
     case "sound":

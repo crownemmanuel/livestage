@@ -438,6 +438,9 @@ function build(scene: Scene, starts: (number | null)[], env: TimelineEnv): Built
       case "blackout":
         point("show", t, a.on ? "Blackout" : "Lights up", "show", e);
         break;
+      case "bridge":
+        point("show", t, a.op === "black" ? "Bridge: black" : a.op === "scene" ? "Bridge: scene image" : "Bridge: image", "show", e);
+        break;
       case "takeScene":
         point("show", t, `Take → ${env.sceneName?.(a.sceneId) ?? "scene"}`, "show", e);
         if (takeAt == null) {

@@ -28,6 +28,7 @@ import { contextScene, describeMessage, injectIncoming, sendMessage, soundWire, 
 import { meterLevel, requestMeters, useMeters } from "@/engine/meters";
 import { requestSoundCatalog, soundAppReach, soundCatalog, useSoundApp } from "@/engine/soundApp";
 import { stageNetView, testPeer } from "@/engine/stageNet";
+import { bridgeAlive, bridgeShowNow, keyAsset, syncNow as syncBridge, useBridge } from "@/engine/bridge";
 import { findSoundScene, normalizeSound, resolveSoundWithCatalog } from "@/core/soundControl";
 import * as ops from "@/engine/operator";
 import * as transport from "@/engine/transport";
@@ -313,6 +314,7 @@ function schemaDoc(topic: string) {
     out.cueActions = {
       note: "Examples are built for the selected scene, so ids are real where it has such components. Every action has delay (seconds after the cue fires).",
       musicChase: "Show-wide project/chaseMusic (default true): firing a cue out of order (by hand, ahead of cues not run yet, or back) or taking a scene out of running order starts the music that would be playing there at the second it would have reached (0.5 s fade-in) and fades out what would not be. project/cueTimings (scene id → cue id or \"@end\" → seconds after TAKE) is learned from runs in sequence; music_at shows the result.",
+      bridge: 'bridge: the LiveStage Bridge projector behind the set. op "image" puts assetId (an image or video asset, 16:9; a video plays once from the cue\'s moment and holds its last frame, or loops with loop: true) up, "black" fades it to black, "scene" goes back to the scene\'s own picture (project/scenes/<id>/bridgeImage); fade in seconds. Without one the bridge follows the scene: its bridgeImage once it is up, black under a transition video, through a fade to black, in blackout and standby (bridge_status).',
       sound: 'sound: keepPlaying = carry on into the next scene (default: fades out on the next take), at the level it was at (volume, levels, mixer trim); a scene with stopCarriedSounds: true fades such carried sounds out when it is taken. A sound action for a file that is still playing, carried in from an earlier scene (or chased in), does not restart it: it carries on where it is and glides to the new volume and levels over its fadeIn, or 2 s without one (trimStart, loop and speakers stay as they were). loop = start again from the top until faded out (a music bed). fadeOthers = fade other audio out as it starts: {which: "all", fade: 3} (every other cue sound and every video\'s sound on the wall) or {which: ["sound:<assetId>", "<componentId>"], fade: seconds} (mixer keys); add delay: seconds to hold them before their fade starts; null leaves other audio alone. audio.fade = fade audio out at that moment without starting anything: {type: "audio.fade", which: ["sound:<assetId>"] | "all", fade: seconds} (where a music bed stops). fadeIn = seconds this sound fades in from silence. trimStart = seconds cut off the top of the file (it starts that far in; a loop goes back there; the Build timeline\'s left edge drags it, moving the start by as much so the rest stays in place). levels = [{at, level, fade}] level changes as it plays (at: seconds after it starts, level: share of its volume, 0.6 = 40% down, fade: seconds to glide), e.g. a duck under a live voice; they carry into the next scene with the sound. fadeOut = seconds it fades out over before its file ends (a fade that stops it earlier is an audio.fade or another sound\'s fadeOthers). A crossfade: {fadeIn: 2, fadeOthers: {which: [...], fade: 2, delay: 1}}. speakers = surround speakers it plays on instead of the main output: any of ["left", "right", "back1", "back2"] (absent = main output; left + right together = stereo, one alone = mono; which sound card each one is: the speakers command).',
       fire: 'Cue.fire: {mode: "go"} (default) | {mode: "time", at: seconds after TAKE} | {mode: "follow", after: seconds after the previous cue} | {mode: "video"} (fired by a media marker whose cueId is this cue). A GO cue may carry hold: planned seconds after the cue before, for the Build timeline only.',
       types: (Object.keys(ACTION_INFO) as MenuType[]).map((t) => {
@@ -534,6 +536,26 @@ function storeOf(name: unknown): Record<string, unknown> {
   if (name === "project") return P() as unknown as Record<string, unknown>;
   if (name === "show") return S() as unknown as Record<string, unknown>;
   throw new Error('store must be "project" or "show"');
+}
+
+function bridgeStatus() {
+  const b = useBridge.getState();
+  const s = P().project.io?.bridge ?? null;
+  const name = (id: string | null | undefined) => (id ? (P().project.assets.find((x) => x.id === id)?.name ?? id) : null);
+  return {
+    enabled: !!s?.enabled,
+    host: s?.host ?? null,
+    port: s?.port ?? null,
+    running: b.on,
+    answering: bridgeAlive(),
+    hello: b.hello ? { ...b.hello, secondsAgo: Math.round((Date.now() - b.hello.at) / 1000) } : null,
+    error: b.error,
+    sync: b.sync,
+    scenesWithPicture: P().project.scenes.filter((x) => x.bridgeImage).length,
+    wanted: b.target ? { assetId: b.target.assetId, picture: name(b.target.assetId) ?? "black", fade: b.target.fade, why: b.target.label } : null,
+    lastSent: b.sent ? { ...b.sent, picture: b.sent.key === "black" ? "black" : name(keyAsset(b.sent.key)) } : null,
+    videos: (b.hello?.protocol ?? 0) >= 2,
+  };
 }
 
 export const handlers: Record<AgentCommand, Handler> = {
@@ -1291,6 +1313,51 @@ export const handlers: Record<AgentCommand, Handler> = {
 
   stagelight_status() {
     return stageLightStatus();
+  },
+
+  bridge_status() {
+    return bridgeStatus();
+  },
+
+  async bridge_link(a) {
+    const s = P().project.io?.bridge ?? factories.defaultIo().bridge!;
+    const next = { ...s };
+    if (a.enabled !== undefined) {
+      if (typeof a.enabled !== "boolean") throw new Error("enabled must be true or false");
+      next.enabled = a.enabled;
+    }
+    if (a.host !== undefined) {
+      if (typeof a.host !== "string" || !a.host.trim()) throw new Error("host must be an address");
+      next.host = a.host.trim();
+    }
+    if (a.port !== undefined) {
+      if (typeof a.port !== "number" || !Number.isInteger(a.port) || a.port < 1 || a.port > 65535) throw new Error("port must be 1-65535");
+      next.port = a.port;
+    }
+    P().update((p) => {
+      const io = (p.io ??= factories.defaultIo());
+      io.bridge = next;
+    });
+    if (next.enabled) await new Promise((r) => setTimeout(r, 1200));
+    return bridgeStatus();
+  },
+
+  async bridge_sync() {
+    if (!P().project.io?.bridge?.enabled) throw new Error("The bridge link is off: bridge_link {enabled: true} first");
+    await syncBridge(true);
+    return bridgeStatus();
+  },
+
+  async bridge_show(a) {
+    if (!P().project.io?.bridge?.enabled) throw new Error("The bridge link is off: bridge_link {enabled: true} first");
+    const id = a.assetId ?? null;
+    if (id !== null) {
+      const asset = typeof id === "string" ? P().project.assets.find((x) => x.id === id) : undefined;
+      if (!asset || (asset.type !== "image" && asset.type !== "video")) throw new Error(`No image or video asset "${String(id)}" (list_assets)`);
+    }
+    const fade = typeof a.fade === "number" && a.fade >= 0 ? a.fade : 1;
+    await bridgeShowNow(id, fade, "Sent by hand", { offset: typeof a.offset === "number" && a.offset > 0 ? a.offset : 0, loop: a.loop === true });
+    return { sent: useBridge.getState().sent, status: bridgeStatus() };
   },
 
   network_peers() {

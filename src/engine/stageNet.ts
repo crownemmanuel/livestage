@@ -13,6 +13,7 @@ import { stageNetOutline } from "@/core/stageNetOutline";
 import { useProject } from "@/store/project";
 import { soundAppReach } from "./soundApp";
 import { stageLightReach } from "./stageLight";
+import { bridgeAlive, useBridge } from "./bridge";
 import { SOUND_PROTOCOL_VERSION } from "../../shared/soundProtocol";
 import { AGENT_SPEC_VERSION } from "@/agent/spec";
 import {
@@ -124,6 +125,7 @@ export function selfHere(): StageNetHere {
   const links: StageNetLink[] = [];
   if (io?.sound?.enabled) links.push({ to: "stagemics", target: `${io.sound.host}:${io.sound.port}`, ok: linkOk(soundAppReach()) });
   if (io?.stagelight?.enabled) links.push({ to: "stagelight", target: `${io.stagelight.host}:${io.stagelight.port}`, ok: linkOk(stageLightReach()) });
+  if (io?.bridge?.enabled) links.push({ to: "bridge", target: `${io.bridge.host}:${io.bridge.port}`, ok: useBridge.getState().on ? bridgeAlive() : null });
   return {
     t: "here",
     id: selfId,

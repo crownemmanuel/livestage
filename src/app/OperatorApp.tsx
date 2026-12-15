@@ -17,6 +17,7 @@ import { preloadPhotoAssets } from "@/render/env/photoreal/shared";
 import { startAgentBridge } from "@/agent/bridge";
 import { startUpdateChecks } from "@/engine/updater";
 import { startStageNet } from "@/engine/stageNet";
+import { startBridgeWhenOn } from "@/engine/bridge";
 import { guardWindowDrops } from "@/ui/mediaDrop";
 
 // Room (see a scene in a photo of the room) loads only when opened: nothing of it runs during a show.
@@ -60,6 +61,8 @@ export function OperatorApp() {
     const stopUpdates = startUpdateChecks();
     // StageNet: announce LiveStage on the show network and find StageMics / StageLight (read-only).
     const stopStageNet = startStageNet();
+    // LiveStage Bridge: the projector behind the set follows the live show (only while switched on).
+    const stopBridge = startBridgeWhenOn();
     void useProject
       .getState()
       .load()
@@ -155,6 +158,7 @@ export function OperatorApp() {
       stopAgent();
       stopUpdates();
       stopStageNet();
+      stopBridge();
       stopAudio();
       stopMeters();
       stopRouting();

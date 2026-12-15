@@ -13,8 +13,10 @@ import { pingStageLight, useStageLight } from "@/engine/stageLight";
 import { useProject } from "@/store/project";
 import { STAGENET_APPS, type StageNetPeer } from "../../../shared/stagenet";
 
-type LinkApp = "stagemics" | "stagelight";
-const DEFAULT_OSC: Record<LinkApp, number> = { stagemics: 1451, stagelight: 1461 };
+type LinkApp = "stagemics" | "stagelight" | "bridge";
+const DEFAULT_OSC: Record<LinkApp, number> = { stagemics: 1451, stagelight: 1461, bridge: 1465 };
+/** The port a link uses: OSC for StageMics / StageLight, HTTP for LiveStage Bridge. */
+const linkPort = (p: StageNetPeer, app: LinkApp) => (app === "bridge" ? p.ports.http : p.ports.osc) ?? DEFAULT_OSC[app];
 /** Heard within two beats: shown as online. */
 const FRESH_MS = 4500;
 
@@ -23,7 +25,7 @@ const LOCAL = new Set(["127.0.0.1", "localhost", "::1"]);
 /** The peer a link's host:port points at, if StageNet has heard it. */
 export function peerForLink(peers: StageNetPeer[], ownAddrs: string[], app: LinkApp, host: string, port: number): StageNetPeer | undefined {
   const of = peersOf(peers, app);
-  const portOk = (p: StageNetPeer) => (p.ports.osc ?? DEFAULT_OSC[app]) === port;
+  const portOk = (p: StageNetPeer) => linkPort(p, app) === port;
   const at = (p: StageNetPeer) => p.ip === host || p.addrs.includes(host) || (LOCAL.has(host) && (ownAddrs.includes(p.ip) || LOCAL.has(p.ip)));
   return of.find((p) => at(p) && portOk(p)) ?? of.find(at);
 }
@@ -80,7 +82,7 @@ export function StageNetPicker({ app, host, port, onPick }: { app: LinkApp; host
         <p className="text-[12px] text-muted-foreground">None found. Is {STAGENET_APPS[app]} running and on the same network? Type its address below, or add it under Show network.</p>
       ) : (
         peers.map((p) => {
-          const osc = p.ports.osc ?? DEFAULT_OSC[app];
+          const osc = linkPort(p, app);
           const inUse = current?.id === p.id;
           return (
             <div key={p.id} className="flex items-center gap-3">

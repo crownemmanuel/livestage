@@ -86,6 +86,12 @@ export function SceneSettings({ scene }: { scene: Scene }) {
             onChange={(v) => up((s) => (s.stopCarriedSounds = v || undefined))}
           />
         </Section>
+        <Section title="Bridge (projector behind the set)">
+          <AssetField label="Bridge picture" type={["image", "video"]} value={scene.bridgeImage ?? null} onChange={(v) => up((s) => (s.bridgeImage = v ?? undefined))} />
+          <p className="text-[10.5px] leading-snug text-muted-foreground">
+            The LiveStage Bridge shows it full screen while this scene is up (16:9: a night sky, or a video that loops). None: black. It goes black under a transition video and comes up with the scene; a fade to black or a blackout fades it too. A Bridge cue action changes it mid-scene.
+          </p>
+        </Section>
       </div>
       <div>
         <CameraMotionSection scene={scene} up={up} />

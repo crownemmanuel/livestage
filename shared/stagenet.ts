@@ -43,8 +43,8 @@ export const STAGENET_BEAT_MS = 2000;
 /** An app not heard from for this long is gone (three missed beats and a bit). */
 export const STAGENET_STALE_MS = 7000;
 
-export type StageNetApp = "stagemics" | "livestage" | "stagelight" | "shader";
-export const STAGENET_APPS: Record<StageNetApp, string> = { stagemics: "StageMics", livestage: "LiveStage", stagelight: "StageLight", shader: "Shader" };
+export type StageNetApp = "stagemics" | "livestage" | "stagelight" | "shader" | "bridge";
+export const STAGENET_APPS: Record<StageNetApp, string> = { stagemics: "StageMics", livestage: "LiveStage", stagelight: "StageLight", shader: "Shader", bridge: "LiveStage Bridge" };
 
 /** A link this app keeps to another app or device, for the "who talks to whom" view. */
 export interface StageNetLink {
@@ -168,7 +168,7 @@ export function encodeStageNet(m: StageNetMessage): string {
 const str = (v: unknown, max = 80): string => (typeof v === "string" ? v.slice(0, max) : "");
 const port = (v: unknown): number => (typeof v === "number" && Number.isInteger(v) && v > 0 && v < 65536 ? v : 0);
 const int = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? Math.round(v) : 0);
-const isApp = (v: unknown): v is StageNetApp => v === "stagemics" || v === "livestage" || v === "stagelight" || v === "shader";
+const isApp = (v: unknown): v is StageNetApp => v === "stagemics" || v === "livestage" || v === "stagelight" || v === "shader" || v === "bridge";
 const pairKey = (m: Record<string, unknown>) => ({ ...(typeof m.key === "string" && m.key ? { key: m.key.slice(0, 500) } : {}), ...(port(m.port) ? { port: port(m.port) } : {}) });
 const numMap = (v: unknown, ok: (n: unknown) => number): Record<string, number> => {
   const out: Record<string, number> = {};

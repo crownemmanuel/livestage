@@ -53,7 +53,9 @@ function sharedIo(io: IoSettings | undefined) {
   // drive them), and so is the catalog it last read from StageLight.
   const { enabled: _se, ...sound } = io.sound ?? {};
   const { enabled: _le, catalog: _lc, ...stagelight } = io.stagelight ?? {};
-  return { ...io, midi, osc, sound, stagelight };
+  // The LiveStage Bridge link (projector computer's address) is wholly this computer's.
+  const { bridge: _b, ...rest } = io;
+  return { ...rest, midi, osc, sound, stagelight };
 }
 
 /** Keep this computer's own on/off for StageMics (an incoming show never switches it on). */
@@ -64,6 +66,12 @@ function keepLocalSound(io: IoSettings, local: IoSettings) {
 /** Keep this computer's own StageLight switch (an incoming show never switches it on) and catalog. */
 function keepLocalStageLight(io: IoSettings, local: IoSettings) {
   if (io.stagelight) io.stagelight = { ...io.stagelight, enabled: local.stagelight?.enabled ?? false, catalog: local.stagelight?.catalog ?? null };
+}
+
+/** Keep this computer's own LiveStage Bridge link (an incoming show never switches it on or repoints it). */
+function keepLocalBridge(io: IoSettings, local: IoSettings) {
+  if (local.bridge) io.bridge = { ...local.bridge };
+  else delete io.bridge;
 }
 
 /** A scene's content: what the operator edits (not its place in the running order or its thumbnail). */
@@ -250,6 +258,7 @@ export function replaceWithIncoming(local: Project | null, incoming: Project, in
       p.io.osc = { ...p.io.osc, enabled: local.io.osc.enabled };
       keepLocalSound(p.io, local.io);
       keepLocalStageLight(p.io, local.io);
+      keepLocalBridge(p.io, local.io);
     }
   }
   p.lineage = received(local, incoming, info);
@@ -295,6 +304,7 @@ export function applyMerge(local: Project, incoming: Project, plan: MergePlan, i
       out.io.osc = { ...out.io.osc, enabled: mine.osc.enabled };
       keepLocalSound(out.io, mine);
       keepLocalStageLight(out.io, mine);
+      keepLocalBridge(out.io, mine);
     }
   }
   if (takes("timers")) out.timers = inc.timers;

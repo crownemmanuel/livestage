@@ -639,6 +639,8 @@ export function applyCommand(rt: SceneRuntime, poses: ActorPoses, cmd: Command, 
       const next = prev ? glideSound(prev, ev, t, cmd.fadeIn && cmd.fadeIn > 0 ? cmd.fadeIn : GLIDE_FADE, ev.id) : ev;
       return { rt: { ...rt, sounds: trimSounds([...(rt.sounds ?? []), next]) }, poses };
     }
+    case "bridge":
+      return { rt: { ...rt, bridge: { op: cmd.op, assetId: cmd.op === "image" ? cmd.assetId : null, at: t, fade: Math.max(0, cmd.fade), ...(cmd.loop ? { loop: true } : {}) } }, poses };
     case "sounds":
       return cmd.events.length ? { rt: { ...rt, sounds: trimSounds([...(rt.sounds ?? []), ...cmd.events]) }, poses } : { rt, poses };
     case "drive": {
@@ -668,6 +670,9 @@ export function applyCommand(rt: SceneRuntime, poses: ActorPoses, cmd: Command, 
       }
       return { rt: { ...rt, driveRate: rate, drives }, poses };
     }
+    default:
+      // An action this copy does not know (a show file from a newer LiveStage): skip it, never throw mid-show.
+      return { rt, poses };
   }
 }
 

@@ -102,6 +102,7 @@ export function migrateProject(p: Project): Project {
   // any direct desk messages in cues, markers and triggers.
   delete (io as { dlive?: unknown }).dlive;
   io.stagelight = { ...defaultIo().stagelight, ...(p.io?.stagelight ?? {}) };
+  io.bridge = { ...defaultIo().bridge!, ...(p.io?.bridge ?? {}) };
   // The first build shipped a placeholder console address; point it at the real HogNet default.
   io.osc.targets = io.osc.targets.map((t) => (t.id === "osc_hog" && t.host === "192.168.1.10" ? { ...t, host: HOG_DEFAULT_HOST } : t));
   const merged: Project = { ...p, output: out, io, effectPresets: p.effectPresets ?? [], assets: p.assets ?? [], demoAdditions: p.demoAdditions ?? [] };

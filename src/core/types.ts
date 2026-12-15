@@ -708,7 +708,14 @@ export type CueAction =
   /** Glide the picture's framing (zoom / reposition), e.g. a slow push-in on a video plate. */
   | { type: "framing"; zoom: number; x: number; y: number; duration: number; delay: number }
   /** Change one live parameter of an effect (stars turn red, snow gets heavier…). */
-  | { type: "effect.param"; effectId: string; key: string; value: number | string | boolean; delay: number };
+  | { type: "effect.param"; effectId: string; key: string; value: number | string | boolean; delay: number }
+  /**
+   * The LiveStage Bridge projector (behind the set): "image" puts an image or video asset up (a video plays once and
+   * holds its last frame, or loops with `loop`), "black" fades it to black, "scene" goes back to the scene's own
+   * bridge picture. `fade` in seconds. Scene state (SceneRuntime.bridge), so a
+   * seek or reload keeps it; the bridge link (engine/bridge.ts) follows the live run. See docs/BRIDGE.md.
+   */
+  | { type: "bridge"; op: "image" | "black" | "scene"; assetId: string | null; fade: number; loop?: boolean; delay: number };
 
 export type CueActionType = CueAction["type"];
 
@@ -785,6 +792,11 @@ export interface Scene {
   plateLight?: PlateLight;
   /** Starting framing (zoom + position) the scene goes live with. Set from the preview monitor. */
   framing?: Framing;
+  /**
+   * The picture the LiveStage Bridge projector (behind the set) shows while this scene is up: an image asset
+   * (a night sky) or a video (looped), or unset / null for black. Cue actions of type "bridge" change it during the scene.
+   */
+  bridgeImage?: string | null;
 }
 
 export interface CameraMotion {
@@ -1061,6 +1073,16 @@ export interface IoSettings {
   };
   /** StageLight, the lighting desk, driven over OSC. */
   stagelight: StageLightSettings;
+  /** LiveStage Bridge, the projector behind the set (HTTP, docs/BRIDGE.md). This computer only. */
+  bridge?: BridgeSettings;
+}
+
+export interface BridgeSettings {
+  /** Drive the bridge (this computer only: never taken from another machine's show file). */
+  enabled: boolean;
+  host: string;
+  /** Its HTTP port (1465). */
+  port: number;
 }
 
 // ---------------------------------------------------------------- runtime
@@ -1245,6 +1267,8 @@ export interface SceneRuntime {
   drives?: Record<string, DriveRuntime>;
   /** Operator speed for hold-to-move (1 = the layer's own speed); ↑ / ↓ change it. */
   driveRate?: number;
+  /** The last bridge cue action of this run (scene time ms); absent = the scene's own bridge image. */
+  bridge?: { op: "image" | "black" | "scene"; assetId: string | null; at: number; fade: number; loop?: boolean };
 }
 
 /** A hold-to-move layer since its last change: `off` (wall widths travelled from its start) and `trav` (distance walked, both ways) at scene time `at`, moving at `v` × its speed since. */

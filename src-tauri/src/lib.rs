@@ -1,4 +1,5 @@
 mod audio;
+mod bridge;
 mod cloud;
 mod dlive;
 mod fonts;
@@ -138,6 +139,8 @@ pub fn run() {
         .manage(stagenet::StageNetState::default())
         .invoke_handler(tauri::generate_handler![
             ensure_output_window,
+            bridge::bridge_http,
+            bridge::bridge_push_images,
             io::midi_ports,
             io::midi_open,
             io::midi_send,

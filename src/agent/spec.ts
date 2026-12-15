@@ -8,7 +8,7 @@
 // directly with type stripping. When a feature is added to the app, add or extend a command here
 // and its handler, then bump AGENT_SPEC_VERSION (see AGENTS.md).
 
-export const AGENT_SPEC_VERSION = 50;
+export const AGENT_SPEC_VERSION = 51;
 
 /** Default local port of the bridge between the MCP server and the operator window. */
 export const AGENT_PORT = 1431;
@@ -131,6 +131,31 @@ export const AGENT_COMMANDS = {
     description:
       "What StageLight has, to pick from: pages with their cue lists (number, entryId, name, auto-follow), named triggers (id, name, what each does) and library cues, as last read from StageLight (StageLight 0.3+; kept in the show file, so it also works while StageLight is off). StageLight messages given to cue_add, cue_update, markers, run_action, io_send and stagelight_send may name pages, cues, triggers and library cues by name or number: they are stored as these IDs, with the names in `label`. refresh = ask StageLight again first (it only asks; nothing changes on the desk).",
     params: args({ refresh: bool("Re-read the catalog from StageLight before answering.") }),
+  },
+  bridge_status: {
+    readOnly: true,
+    description:
+      "The LiveStage Bridge link (the projector computer behind the set, docs/BRIDGE.md): on/off, address, whether it answers (its hello: name, version, follow = false means MANUAL TAKEOVER on the bridge, what it shows, its projector screen, how many images it holds, the show it was last synced with), the last sync (pictures, sent now, failures), what the live show wants on it now (image asset or black, and why: transition video, blackout, the scene) and what was last sent. Sends nothing.",
+    params: args({}),
+  },
+  bridge_link: {
+    description:
+      "Set up the link to the LiveStage Bridge (Settings → LiveStage Bridge). Only the fields given change. enabled is this computer's own switch (never taken from another machine's show file). The bridge's HTTP port is 1465; network_peers lists bridges heard on StageNet (app \"bridge\", ports.http). Waits briefly and returns bridge_status. A scene's picture is project/scenes/<id>/bridgeImage (an image or video asset id, a video loops; patch it, or null for black); a cue action {type: \"bridge\", op: \"image\"|\"black\"|\"scene\", assetId, fade, loop, delay} changes it mid-scene (a video plays once from that moment and holds its last frame unless loop).",
+    params: args({
+      enabled: bool("Drive the bridge from this computer."),
+      host: str("The bridge computer's IP address (127.0.0.1 on this computer)."),
+      port: int("The bridge's HTTP port (1465)."),
+    }),
+  },
+  bridge_sync: {
+    live: true,
+    description: "Push the show to the bridge now: the bridge pictures it does not hold yet (by sha256) and the scene list (code, name, group, picture), then put up what the live show wants. It happens by itself when the bridge is found and after edits; this forces it. Returns bridge_status.",
+    params: args({}),
+  },
+  bridge_show: {
+    live: true,
+    description: "Put a picture on the bridge projector now, outside the show's own logic (a test, or a fix during a scene): an image or video asset (sent first if the bridge lacks it; videos need LiveStage Bridge 0.2+) or black. The next change of the live show (a TAKE, a bridge cue, a blackout) replaces it. Returns what was sent.",
+    params: args({ assetId: { type: ["string", "null"], description: "Image or video asset id, or null for black." }, fade: num("Seconds to fade (default 1)."), offset: num("Video: start this many seconds in."), loop: bool("Video: loop (default: play once and hold the last frame).") }, ["assetId"]),
   },
   network_peers: {
     readOnly: true,

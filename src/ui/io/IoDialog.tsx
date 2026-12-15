@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Activity, BookMarked, Cable, FolderOpen, LampCeiling, Lightbulb, Network, Play, Plus, Radio, RefreshCw, SlidersHorizontal, SlidersVertical, Speaker, Square, Trash2, Wand2, Zap } from "lucide-react";
+import { Activity, BookMarked, Projector, Cable, FolderOpen, LampCeiling, Lightbulb, Network, Play, Plus, Radio, RefreshCw, SlidersHorizontal, SlidersVertical, Speaker, Square, Trash2, Wand2, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
@@ -21,6 +21,8 @@ import { SpeakerSetupPanel } from "../show/SpeakerPicker";
 import { WallVideoPanel } from "./WallVideoPanel";
 import { LinkTest, StageNetOverview, StageNetPicker, ThisComputerLine } from "./StageNetPanel";
 import { TakeoverBanner } from "../TakeoverBanner";
+import { BRIDGE_ALIVE_MS, keyAsset, syncNow as syncBridge, useBridge } from "@/engine/bridge";
+import { BRIDGE_PORT } from "../../../shared/bridgeProtocol";
 import { FaderControllerPanel } from "./FaderControllerPanel";
 import { useSurface } from "@/engine/surface";
 import { SidebarDialog, type SidebarSection } from "../SidebarDialog";
@@ -41,17 +43,19 @@ function useIoSettings(): [IoSettings, (fn: (io: IoSettings) => void) => void] {
       p.io ??= defaultIo();
       p.io.sound ??= defaultIo().sound;
       p.io.stagelight ??= defaultIo().stagelight;
+      p.io.bridge ??= defaultIo().bridge;
       fn(p.io);
     });
   return [io, set];
 }
 
-export type SettingsSection = "console" | "library" | "stagelight" | "receive" | "triggers" | "midi" | "surface" | "osc" | "soundApp" | "audio" | "workspace" | "monitor" | "network";
+export type SettingsSection = "console" | "library" | "stagelight" | "bridge" | "receive" | "triggers" | "midi" | "surface" | "osc" | "soundApp" | "audio" | "workspace" | "monitor" | "network";
 
 const SECTIONS: SidebarSection<SettingsSection>[] = [
   { id: "console", group: "Lighting", label: "Lighting console", icon: <Lightbulb />, blurb: "Where cues and clip markers send GO / release / halt: the Hog 4 on HogNet." },
   { id: "library", group: "Lighting", label: "Lighting library", icon: <BookMarked />, blurb: "Name each Hog cuelist, scene or macro once; cues point at the name." },
   { id: "stagelight", group: "Lighting", label: "StageLight", icon: <LampCeiling />, blurb: "The StageLight lighting desk: cues and clip markers GO its cue lists or fire its named triggers." },
+  { id: "bridge", group: "Projector", label: "LiveStage Bridge", icon: <Projector />, blurb: "The projector behind the set: each scene's night sky goes up as the scene does, black under transition videos and blackouts." },
   { id: "receive", group: "Show control", label: "Receive from console", icon: <Radio />, blurb: "Let the console or another OSC device drive the show." },
   { id: "triggers", group: "Show control", label: "Incoming triggers", icon: <Zap />, blurb: "Map incoming MIDI / OSC messages to show actions." },
   { id: "midi", group: "Show control", label: "MIDI", icon: <Cable />, blurb: "MIDI Show Control from the console, or MIDI notes from sound." },
@@ -83,6 +87,7 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
   }, [open]);
   const soundHello = useSoundApp((s) => (open ? (s.hello?.at ?? 0) : 0));
   const stageLightHello = useStageLight((s) => (open ? (s.hello?.at ?? 0) : 0));
+  const bridgeHello = useBridge((s) => (open ? (s.hello?.at ?? 0) : 0));
   const surface = useSurface((s) => (open && s.settings.enabled ? s.status : null));
   const [, tick] = useState(0);
   useEffect(() => {
@@ -98,12 +103,14 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
     midi: io.midi.enabled && <StatusDot ok={midiStatus === "open"} warn={midiStatus === "error"} />,
     surface: surface && <StatusDot ok={surface === "open"} warn={surface === "error"} />,
     stagelight: io.stagelight?.enabled && <StatusDot ok={Date.now() - stageLightHello < STAGELIGHT_ALIVE_MS} />,
+    bridge: io.bridge?.enabled && <StatusDot ok={Date.now() - bridgeHello < BRIDGE_ALIVE_MS} />,
   };
   return (
     <SidebarDialog open={open} onOpenChange={onOpenChange} title="Settings" sections={SECTIONS.map((x) => ({ ...x, status: status[x.id] }))} section={section} onSection={setSection}>
       {section === "console" && <ConsoleSection />}
       {section === "library" && <LibraryTab />}
       {section === "stagelight" && <StageLightSection />}
+      {section === "bridge" && <BridgeSection />}
       {section === "receive" && <ReceiveSection />}
       {section === "triggers" && <TriggersTab />}
       {section === "midi" && <MidiSection />}
@@ -337,6 +344,88 @@ function StageLightSection() {
           Add a <span className="text-armed">StageLight</span> action to a cue, or a time marker on a video: GO a page's next cue, GO a given cue (its auto-follow chain runs on in StageLight), or fire a <span className="text-foreground/85">named trigger</span> such as lion.leap. Named triggers are mapped in StageLight (☰ → Network & triggers), so cue numbers can change there without touching the show here.
         </p>
         <p>Replies (answering, refusals, and the GO announcements of a StageLight target pointed at this computer's listen port) need Receive from console → Listen for OSC on.</p>
+      </div>
+    </div>
+  );
+}
+
+function BridgeSection() {
+  const [io, set] = useIoSettings();
+  const b = useBridge();
+  const link = io.bridge ?? defaultIo().bridge!;
+  const alive = !!b.hello && Date.now() - b.hello.at < BRIDGE_ALIVE_MS;
+  const time = (at: number) => new Date(at).toLocaleTimeString([], { hour12: false });
+  const assets = useProject((s) => s.project.assets);
+  const scenes = useProject((s) => s.project.scenes);
+  const withSky = scenes.filter((s) => s.bridgeImage).length;
+  const name = (id: string | null | undefined) => (id ? (assets.find((a) => a.id === id)?.name ?? "missing picture") : "black");
+  return (
+    <div className="space-y-4">
+      <ThisComputerLine />
+      {!link.enabled ? (
+        <Pill ok={false}>off</Pill>
+      ) : alive ? (
+        <Pill ok warn={!b.hello!.follow}>
+          answering · {b.hello!.name} · v{b.hello!.version}
+          {b.hello!.output.open ? ` · projector on ${b.hello!.output.monitor ?? "its screen"}` : " · projector window closed"}
+          {!b.hello!.follow && " · MANUAL TAKEOVER"}
+        </Pill>
+      ) : (
+        <Pill ok={false} warn={!!b.error}>{b.on ? "no answer yet" : "starting…"}</Pill>
+      )}
+      {!isTauri && <p className="text-[12px] text-armed">Needs the desktop app.</p>}
+      <SwitchRow
+        label="Drive the LiveStage Bridge"
+        hint="Each scene's bridge picture goes up on the projector as the scene does; black under transition videos, fades to black and blackouts. This computer only: another computer with this show does not drive it."
+        checked={link.enabled}
+        onChange={(v) => set((x) => (x.bridge!.enabled = v))}
+      />
+      <StageNetPicker app="bridge" host={link.host} port={link.port} onPick={(h, p) => set((x) => ((x.bridge!.host = h), (x.bridge!.port = p)))} />
+      <div className="grid grid-cols-[1fr_120px] items-end gap-3">
+        <Labeled label="Bridge IP address" hint="The projector computer's address (shown in the bridge's Settings). 127.0.0.1 when it runs on this computer.">
+          <input className={cn(INPUT, "w-full")} defaultValue={link.host} key={link.host} placeholder="192.168.1.50" onBlur={(e) => e.target.value.trim() && set((x) => (x.bridge!.host = e.target.value.trim()))} />
+        </Labeled>
+        <Labeled label="Port" hint={`The bridge's HTTP port (${BRIDGE_PORT})`}>
+          <NumberInput className="h-9 rounded-lg text-[13px]" value={link.port} min={1} max={65535} step={1} onChange={(v) => set((x) => (x.bridge!.port = Math.round(v)))} />
+        </Labeled>
+      </div>
+      {link.enabled && b.error && !alive && <p className="text-[12px] text-destructive">{b.error}</p>}
+      {link.enabled && (
+        <div className="space-y-1 rounded-lg border border-border/70 bg-card/40 px-4 py-3 text-[12px] text-muted-foreground">
+          <div className="flex items-center gap-3">
+            <div className="min-w-0 flex-1">
+              {b.sync.state === "syncing"
+                ? "Sending pictures and scenes…"
+                : b.sync.at
+                  ? `Synced ${time(b.sync.at)}: ${b.sync.images} picture${b.sync.images === 1 ? "" : "s"} for ${withSky} of ${scenes.length} scenes${b.sync.uploaded ? `, ${b.sync.uploaded} sent now` : ", all already there"}`
+                  : `${withSky} of ${scenes.length} scenes have a bridge picture. They are sent when the bridge answers.`}
+            </div>
+            <Button size="sm" variant="ghost" className="h-7 rounded-lg" disabled={!alive || b.sync.state === "syncing"} onClick={() => void syncBridge(true)}>
+              <RefreshCw /> Sync now
+            </Button>
+          </div>
+          {b.sync.error && <div className="text-destructive">{b.sync.error}</div>}
+          {b.sync.failed.slice(0, 4).map((f) => (
+            <div key={f} className="truncate text-destructive">{f}</div>
+          ))}
+          {b.target && (
+            <div>
+              Wanted now: <span className="text-foreground/85">{b.target.assetId ? name(b.target.assetId) : "black"}</span> · {b.target.label}
+            </div>
+          )}
+          {b.sent && (
+            <div className={b.sent.ok ? "text-preview" : "text-destructive"}>
+              Sent {time(b.sent.at)}: {b.sent.key === "black" ? "black" : name(keyAsset(b.sent.key))}
+              {b.sent.error && ` · ${b.sent.error}`}
+            </div>
+          )}
+        </div>
+      )}
+      <div className="space-y-1.5 rounded-lg border border-border/70 bg-card/40 px-4 py-3 text-[12.5px] leading-relaxed text-muted-foreground">
+        <p>
+          A picture is a 16:9 image or a video (H.264 MP4; a scene's own video loops, a cue's plays once and holds its last frame unless set to loop, started in step with the show). Give a scene its picture in the scene's settings (<span className="text-foreground/85">Bridge picture</span>), or change it during a scene with a <span className="text-foreground/85">Bridge (projector)</span> cue action. The pictures are image assets of the show, so they travel with show packages and cloud sync; the bridge gets them over the network, only the ones it does not have yet.
+        </p>
+        <p>The bridge app is found on the show network by itself (StageNet). On another subnet, type its address above.</p>
       </div>
     </div>
   );

@@ -1,3 +1,4 @@
+import { BRIDGE_PORT } from "../../shared/bridgeProtocol";
 import { EFFECT_DEFS } from "./effects";
 import { uid } from "./ids";
 import { STAGELIGHT_DEFAULT_PORT } from "./stageLight";
@@ -458,6 +459,7 @@ export function defaultIo(): IoSettings {
     hogItems: defaultHogItems(),
     sound: { enabled: false, host: "127.0.0.1", port: 1451 },
     stagelight: { enabled: false, host: "127.0.0.1", port: STAGELIGHT_DEFAULT_PORT, mirror: false },
+    bridge: { enabled: false, host: "127.0.0.1", port: BRIDGE_PORT },
   };
 }
 

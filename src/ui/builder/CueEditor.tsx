@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { create } from "zustand";
-import { ArrowDown, ArrowRightLeft, ArrowUp, Clapperboard, Copy, CornerDownRight, Megaphone, Timer as TimerIcon, Crop, Eye, Footprints, Gauge, Image, LampCeiling, Layers, Lightbulb, ListOrdered, MapPin, MessageSquareText, PawPrint, Play, Plus, Power, Radio, Route, SlidersHorizontal, SlidersVertical, Snowflake, Sparkles, Sun, Timer, Trash2, Users, Video, Volume2, VolumeX, X } from "lucide-react";
+import { ArrowDown, ArrowRightLeft, ArrowUp, Clapperboard, Projector, Copy, CornerDownRight, Megaphone, Timer as TimerIcon, Crop, Eye, Footprints, Gauge, Image, LampCeiling, Layers, Lightbulb, ListOrdered, MapPin, MessageSquareText, PawPrint, Play, Plus, Power, Radio, Route, SlidersHorizontal, SlidersVertical, Snowflake, Sparkles, Sun, Timer, Trash2, Users, Video, Volume2, VolumeX, X } from "lucide-react";
 import { driverLayers } from "@/core/drive";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -51,6 +51,7 @@ export const ACTION_INFO: Record<MenuType, { label: string; icon: ReactNode }> =
   soundApp: { label: "StageMics (dLive)", icon: <SlidersVertical className="text-preview" /> },
   send: { label: "MIDI / OSC", icon: <Radio /> },
   blackout: { label: "Blackout / lights up", icon: <Power /> },
+  bridge: { label: "Bridge (projector)", icon: <Projector /> },
   sound: { label: "Play sound", icon: <Volume2 /> },
   "audio.fade": { label: "Fade out audio", icon: <VolumeX /> },
   announce: { label: "Announcement", icon: <Megaphone /> },
@@ -76,14 +77,15 @@ export const ACTION_INFO: Record<MenuType, { label: string; icon: ReactNode }> =
 };
 
 export const MENU: { group: string; types: MenuType[] }[] = [
-  { group: "Lighting & sound", types: ["hog", "stagelight", "soundApp", "blackout", "sound", "audio.fade", "announce", "send"] },
+  { group: "Lighting & sound", types: ["hog", "stagelight", "soundApp", "blackout", "bridge", "sound", "audio.fade", "announce", "send"] },
   { group: "Picture", types: ["clip", "layer", "background", "effect", "effect.param", "media.speed", "drive", "timeOfDay", "names", "route"] },
   { group: "Camera", types: ["camera", "framing"] },
   { group: "Show", types: ["takeScene", "timer", "clock"] },
   { group: "Lion", types: ["lion", "lion.moveTo", "lion.place", "actor.visible"] },
 ];
 
-const infoFor = (a: CueAction) => ACTION_INFO[a.type === "send" ? sendMenuType(a.message) : a.type];
+// An action type this copy does not know (a show from a newer LiveStage) still gets a row.
+const infoFor = (a: CueAction) => ACTION_INFO[a.type === "send" ? sendMenuType(a.message) : a.type] ?? { label: a.type, icon: <SlidersHorizontal /> };
 const sendMenuType = (m: IoMessage): MenuType => (m.type === "hog" || m.type === "stagelight" ? m.type : m.type === "sound" ? "soundApp" : "send");
 
 const LAYER_KINDS = ["video", "image", "model", "procedural", "text", "names", "route"];
@@ -141,6 +143,8 @@ export function defaultAction(type: CueActionType, scene: Scene, scenes: Scene[]
       return { type, sceneId: scenes.find((s) => s.id !== scene.id)?.id ?? scene.id, transition: null, delay: 0 };
     case "blackout":
       return { type, on: true, fade: 0.4, delay: 0 };
+    case "bridge":
+      return { type, op: "black", assetId: null, fade: 2, delay: 0 };
     case "clip": {
       const va = scene.components.find((c) => c.kind === "clipActor");
       return { type, actorId: va?.id ?? "", clipId: va?.kind === "clipActor" ? (va.clips[0]?.id ?? null) : null, delay: 0 };
@@ -468,6 +472,18 @@ export function ActionRow({ a, scene, scenes, onChange, onRemove }: { a: CueActi
           {sel(a.on ? "on" : "off", [{ value: "on", label: "blackout" }, { value: "off", label: "lights up" }], (v) => onChange({ ...a, on: v === "on" }), "w-[110px]")}
           {lbl("fade")}
           <NumberInput className="h-6 w-14" value={a.fade} min={0} step={0.1} onChange={(v) => onChange({ ...a, fade: v })} />
+          {lbl("s")}
+        </>
+      );
+      break;
+    case "bridge":
+      body = (
+        <>
+          {sel(a.op, [{ value: "image", label: "show picture" }, { value: "black", label: "black" }, { value: "scene", label: "scene's picture" }], (v) => onChange({ ...a, op: v as typeof a.op }), "w-[120px]")}
+          {a.op === "image" && <AssetPickerButton types={["image", "video"]} value={a.assetId} onChange={(v) => onChange({ ...a, assetId: v })} placeholder="Choose a sky…" className="h-6 w-[190px]" title="Picture or video for the bridge projector" />}
+          {a.op === "image" && useProject.getState().project.assets.find((x) => x.id === a.assetId)?.type === "video" && sel(a.loop ? "loop" : "once", [{ value: "once", label: "play once" }, { value: "loop", label: "loop" }], (v) => onChange({ ...a, loop: v === "loop" || undefined }), "w-[100px]")}
+          {lbl("fade")}
+          <NumberInput className="h-6 w-14" value={a.fade} min={0} step={0.5} onChange={(v) => onChange({ ...a, fade: v })} />
           {lbl("s")}
         </>
       );

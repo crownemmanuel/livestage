@@ -12,6 +12,8 @@ StageNet is how StageMics, LiveStage and StageLight find each other on the show 
 
 Discovery is read-only: nothing in StageNet changes a show, a desk, a light or the wall.
 
+LiveStage Bridge (the projector computer behind the set, [BRIDGE.md](BRIDGE.md)) announces itself as app `bridge` with `ports.http` (1465). Older StageMics / StageLight copies of `shared/stagenet.ts` do not know that app id and simply ignore its `here`.
+
 ## In LiveStage
 
 | Piece | Where |

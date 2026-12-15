@@ -127,6 +127,8 @@ if (status.error) {
   ok("network_peers", typeof net.json?.running === "boolean" && Array.isArray(net.json?.peers), net.error ?? `${net.json?.running ? `ctl ${net.json.ctl}` : "not running"}, ${net.json?.peers?.length ?? 0} peers`);
   const sl = await call("stagelight_status");
   ok("stagelight_status", typeof sl.json?.enabled === "boolean", sl.error ?? `link ${sl.json?.enabled ? `${sl.json.host}:${sl.json.port}, ${sl.json.reach}` : "off"}`);
+  const br = await call("bridge_status");
+  ok("bridge_status", typeof br.json?.enabled === "boolean", br.error ?? `link ${br.json?.enabled ? `${br.json.host}:${br.json.port}, ${br.json.answering ? "answering" : "not answering"}` : "off"}`);
   const smCat = await call("stagemics_catalog");
   ok("stagemics_catalog", typeof smCat.json?.state === "string", smCat.error ?? (smCat.json?.scenes ? `${smCat.json.scenes.length} StageMics scenes` : smCat.json?.note));
   const slCat = await call("stagelight_catalog");
