@@ -9,11 +9,21 @@ When an actor misses a beat, the operator can hold the wall on the current frame
 | Hold / resume the live wall | **Hold** / **Resume** in the transport bar under the PROGRAM monitor, or `P` when the live scene is the selected one (otherwise `P` holds the preview, the same rule as `G`) |
 | Scrub the live wall | Hold first. Then drag the bar: a ghost playhead shows where you will land, and the wall cuts there once, when you let go. The −5 / −1 / +1 / +5 s buttons step the held wall |
 | Jump to a marker | Click its tick (live wall: while held) |
-| Pick which video the bar follows | The video menu in the bar (backgrounds, video layers, video-actor clips, and **Whole scene**, which scrubs scene time itself: use it to get back to a moment whose video is no longer on screen) |
+| Pick a source | The transport menu (backgrounds, video layers, video-actor clips, active cue sounds with known duration, and **Whole scene**, which scrubs scene time itself: use it to get back to a moment whose video is no longer on screen) |
 | Go back to a cue | The ↺ button on a cue already passed (live wall or preview): the scene returns to that cue's moment and plays on from there |
 | Preview | Play / pause next to the preview's scene clock; dragging the preview's bar scrubs it (and pauses it) at once |
 
 The PROGRAM monitor shows a **HELD** badge while the live scene is held. Hold is the same as **Freeze** (`clock` cue action, `/sls/freeze`, the `freeze` MCP tool): the whole scene stops on this frame, including effects and camera moves, and the sound stops with the picture: the videos' and the sound cues' (narration, music). Resume carries on from exactly the frame on screen.
+
+## Music on cue jumps
+
+Under **Settings → Audio output → Recall music on jumps**, select scenes in **Choose scenes**. The same selection is available under each scene’s **Recall music on cue jumps**. Scenes start unchecked. Turn the master off to bypass every selection without losing the list. The live mixer also has this master switch.
+
+For a manual GO, set the planned wait on the cue **after** the line. If the line takes about ten seconds, enter 10 on the next cue. A blank wait uses a valid time learned in sequence, then the Build estimate. These estimates never fire a GO automatically.
+
+Jumping to a cue in a selected scene locates its picture, music and ambience together. Earlier dialogue and effects stay skipped. Normal GO and sequential scene changes leave continuing music alone. With recall off, a jump within the scene leaves current audio running unless a cue acts on it. Taking a fresh scene from a cue with recall off starts only the chosen cue’s audio.
+
+An explicit transport seek always moves the run. Choosing audio uses seconds within that file. A loop stays in its current pass and the earliest possible scene time is zero. [StageLight timecode](SHOW_CONTROL.md#follow-media-timecode) works independently of music recall.
 
 ## How it works
 
@@ -34,7 +44,7 @@ Rule: **a scrub puts the scene where a video would be. Everything up to the mome
 
 - **Scrubbing back** un-fires the cues after that moment: GO points at the first of them, and markers and time cues fire again when playback reaches them.
 - **Scrubbing forward** applies the cues that would have fired by themselves in between (time cues, follows, video markers) without sending their lights / MIDI / OSC; a GO cue not pressed in this run waits for GO.
-- **Go back to a cue** (↺ on a passed cue, or `cue fire` on one): the scene goes to that cue's moment as the run had it (a skipped GO before it at its planned hold) and plays on from there; that cue's own lights / MIDI / OSC go out again.
+- **Go back to a cue** (↺ on a passed cue, or `cue fire` on one): the scene goes to the planned time with recall enabled, or the run’s cue time with recall off. that cue's own lights / MIDI / OSC go out again.
 - Lights / MIDI / OSC, timers, announcements, blackout and takes are never replayed for the stretch jumped over; on the live wall the ones still ahead go out at their moment.
 - **Holding** fires nothing, and delayed actions wait.
 - A video that **loops by itself**, a clip that **starts again** (new clip, layer restart, background change) is a new pass: its markers fire again.

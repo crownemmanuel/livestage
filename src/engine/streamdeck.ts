@@ -231,7 +231,7 @@ function playSound(item: ReturnType<typeof deckSounds>[number]) {
   const a = item.action;
   // The way its cue plays it (level, loop, trim, speakers), without the cue's ducks or fading other sound.
   const action: CueAction = a
-    ? { type: "sound", assetId: item.asset.id, volume: a.volume, delay: 0, keepPlaying: a.keepPlaying, loop: a.loop, fadeIn: a.fadeIn, trimStart: a.trimStart, fadeOut: a.fadeOut, speakers: a.speakers }
+    ? { type: "sound", assetId: item.asset.id, volume: a.volume, delay: 0, keepPlaying: a.keepPlaying, loop: a.loop, fadeIn: a.fadeIn, trimStart: a.trimStart, fadeOut: a.fadeOut, speakers: a.speakers, pans: a.pans }
     : { type: "sound", assetId: item.asset.id, volume: 1, delay: 0 };
   runCue("program", { id: "streamdeck", name: "Stream Deck", notes: "", actions: [action] });
 }

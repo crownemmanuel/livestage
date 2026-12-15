@@ -6,6 +6,7 @@
 // and docs/VIDEO_TRANSPORT.md.
 
 import { sceneNow } from "@/core/clock";
+import { filePos, lifePlaying, soundKey, soundLives } from "@/core/music";
 import { clipStateAt } from "@/core/clipActor";
 import { playableUrl } from "@/core/platform";
 import { mediaElapsed, type Command } from "@/core/runtime";
@@ -72,15 +73,16 @@ export function probeDurations(assets: Asset[], ids: string[]): Promise<void> {
   return Promise.all(jobs).then(() => {});
 }
 
-/** Video assets a scene's backgrounds and video layers play (clip lengths are stored on the clips). */
+/** File durations needed for the transport picker, including carried cue sounds. */
 export function mediaAssetIds(rt: SceneRuntime): string[] {
-  return rt.scene.components.flatMap((c) => (c.kind === "background" || c.kind === "video" ? (c.media.assetId ? [c.media.assetId] : []) : []));
+  const videos = rt.scene.components.flatMap((c) => (c.kind === "background" || c.kind === "video" ? (c.media.assetId ? [c.media.assetId] : []) : []));
+  return [...new Set([...videos, ...(rt.sounds ?? []).map((e) => e.assetId).filter(Boolean)])];
 }
 
 // ---------------------------------------------------------------- sources
 
 export interface Source {
-  /** "compId" or "actorId:clipId" (same keys as the marker hosts). */
+  /** Component ID, actorId:clipId, sound:assetId or scene. */
   key: string;
   label: string;
   playing: boolean;
@@ -135,6 +137,21 @@ export function videoSources(rt: SceneRuntime, assets: Asset[]): Source[] {
       const iter = c.media.loop ? Math.floor(el / D) : 0;
       out.push({ key: c.id, label: c.name, playing: true, duration: D, pos: c.media.loop ? el % D : Math.min(el, D), seek: (v) => ({ type: "seek", t: Math.max(0, l.startAt + ((iter * D + v) / rate) * 1000) }) });
     }
+  }
+  // Scrub a song on the same clock as picture and lighting, including songs carried
+  // into this scene. File time before this TAKE cannot be reached in the current scene.
+  const length = (id: string) => knownDuration(id) || assets.find((a) => a.id === id)?.probe?.duration_s;
+  for (const life of soundLives(rt.sounds ?? [], length)) {
+    const { ev } = life;
+    const duration = length(ev.assetId);
+    if (!duration || !lifePlaying(life, t)) continue;
+    const pos = filePos(ev, t, duration);
+    const trim = ev.trimStart ?? 0;
+    const name = assets.find((a) => a.id === ev.assetId)?.name ?? ev.assetId;
+    out.push({
+      key: soundKey(ev.assetId), label: name + (ev.loop ? " · audio (loop)" : " · audio"), playing: true, duration, pos,
+      seek: (v) => ({ type: "seek", t: Math.max(0, t + (Math.max(trim, v) - pos) * 1000) }),
+    });
   }
   // The whole scene: back to a moment whose video is no longer on screen, or a scene with no video at all.
   const pos = Math.max(0, t / 1000);

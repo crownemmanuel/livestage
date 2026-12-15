@@ -3,7 +3,7 @@ import { EFFECT_DEFS, num } from "./effects";
 import { uid } from "./ids";
 import { clipStateAt, initialSegments, scheduleClip } from "./clipActor";
 import { LION_ACTION_INFO } from "./lion";
-import { GLIDE_FADE, glideSound, playingToCarryOn, soundLives } from "./music";
+import { firedAt, lifeAudible, soundAction, soundLives } from "./music";
 import type {
   BackgroundComponent,
   ActorComponent,
@@ -43,7 +43,7 @@ export type Command =
    * `rewind` (fired by hand): the list goes back to this cue, so every cue after it is un-fired and GO is the next one;
    * the cues before it count as passed (a time cue still ahead of the clock does not fire later by itself).
    */
-  | { type: "cueFired"; index: number; rewind?: boolean }
+  | { type: "cueFired"; index: number; rewind?: boolean; jumped?: boolean }
   /** Add sound events as they are (the music chase: `at` may be in the past, see SoundEvent.chase). */
   | { type: "sounds"; events: SoundEvent[] }
   /** Hold to move (the arrow keys): a drive layer goes at `v` × its speed from now (+ forward, − back, 0 stop). */
@@ -362,8 +362,8 @@ export function videoAudioFade(rt: SceneRuntime, componentId: string, t: number)
   let k = 1;
   for (const ev of sounds) {
     const f = ev.fadeOthers;
-    if (!f || ev.at > t || (f.which !== "all" && !f.which.includes(componentId))) continue;
-    const from = ev.at + (f.delay ?? 0) * 1000;
+    if (!f || firedAt(ev) > t || (f.which !== "all" && !f.which.includes(componentId))) continue;
+    const from = firedAt(ev) + (f.delay ?? 0) * 1000;
     if (from > t || playingSince > from) continue;
     k = Math.min(k, f.fade > 0 ? 1 - clamp((t - from) / (f.fade * 1000), 0, 1) : 0);
   }
@@ -533,7 +533,10 @@ export function applyCommand(rt: SceneRuntime, poses: ActorPoses, cmd: Command, 
         const fired = [...new Set([...(rt.fired ?? []).filter((id) => id !== cue.id && !later.has(id)), ...earlier]), cue.id];
         // Time cues already behind the clock become plain GO cues (as after a scrub) instead of all firing at once.
         const reached = Math.max(rt.clock.reached ?? 0, t);
-        return { rt: { ...rt, fired, firedAt: { ...rt.firedAt, [cue.id]: t }, cuePointer: cmd.index + 1, clock: { ...rt.clock, reached } }, poses };
+        // A new take of this cue supersedes later GOs from the old pass. A scrub alone retains them.
+        const firedAt = { ...rt.firedAt, [cue.id]: t };
+        for (const id of later) delete firedAt[id];
+        return { rt: { ...rt, jumped: cmd.jumped || rt.jumped, fired, firedAt, cuePointer: cmd.index + 1, clock: { ...rt.clock, reached } }, poses };
       }
       const fired = rt.fired?.includes(cue.id) ? rt.fired : [...(rt.fired ?? []), cue.id];
       let ptr = Math.max(rt.cuePointer, cmd.index + 1);
@@ -619,25 +622,11 @@ export function applyCommand(rt: SceneRuntime, poses: ActorPoses, cmd: Command, 
       const ramp: SpeedRamp = { from, to: cmd.rate, at: t, dur: Math.max(0, cmd.duration) * 1000, elapsedAt };
       return { rt: { ...rt, speed: { ...(rt.speed ?? {}), [comp.id]: ramp } }, poses };
     }
-    case "audio.fade": {
-      if (cmd.which !== "all" && !cmd.which.length) return { rt, poses };
-      const ev: SoundEvent = { id: uid("snd"), assetId: "", at: t, volume: 0, fadeOthers: { which: cmd.which, fade: Math.max(0, cmd.fade) } };
-      return { rt: { ...rt, sounds: [...(rt.sounds ?? []).slice(-15), ev] }, poses };
-    }
+    case "audio.fade":
+    case "sound.move":
     case "sound": {
-      if (!cmd.assetId) return { rt, poses };
-      const ev: SoundEvent = { id: uid("snd"), assetId: cmd.assetId, at: t, volume: cmd.volume, keepPlaying: !!cmd.keepPlaying };
-      if (cmd.loop) ev.loop = true;
-      if (cmd.fadeIn && cmd.fadeIn > 0) ev.fadeIn = cmd.fadeIn;
-      if (cmd.trimStart && cmd.trimStart > 0) ev.trimStart = cmd.trimStart;
-      if (cmd.fadeOut && cmd.fadeOut > 0) ev.fadeOut = cmd.fadeOut;
-      if (cmd.levels?.length) ev.levels = cmd.levels;
-      if (cmd.fadeOthers && (cmd.fadeOthers.which === "all" || cmd.fadeOthers.which.length)) ev.fadeOthers = cmd.fadeOthers;
-      if (cmd.speakers?.length) ev.speakers = cmd.speakers;
-      // The file is already playing, carried in from an earlier scene: it carries on and glides to this level.
-      const prev = playingToCarryOn(rt.sounds ?? [], cmd.assetId, t);
-      const next = prev ? glideSound(prev, ev, t, cmd.fadeIn && cmd.fadeIn > 0 ? cmd.fadeIn : GLIDE_FADE, ev.id) : ev;
-      return { rt: { ...rt, sounds: trimSounds([...(rt.sounds ?? []), next]) }, poses };
+      const ev = soundAction(rt.sounds ?? [], cmd, t, uid("snd"));
+      return ev ? { rt: { ...rt, sounds: trimSounds([...(rt.sounds ?? []), ev]) }, poses } : { rt, poses };
     }
     case "bridge":
       return { rt: { ...rt, bridge: { op: cmd.op, assetId: cmd.op === "image" ? cmd.assetId : null, at: t, fade: Math.max(0, cmd.fade), ...(cmd.loop ? { loop: true } : {}) } }, poses };
@@ -682,8 +671,14 @@ export function applyCommand(rt: SceneRuntime, poses: ActorPoses, cmd: Command, 
  */
 function trimSounds(sounds: SoundEvent[]): SoundEvent[] {
   if (sounds.length <= 16) return sounds;
-  const keep = new Set(soundLives(sounds).filter((l) => l.fadeFrom === null).map((l) => l.ev));
-  return sounds.filter((ev, i) => i >= sounds.length - 16 || keep.has(ev));
+  const t = firedAt(sounds[sounds.length - 1]);
+  const lives = soundLives(sounds);
+  // Keep pending fade instructions as well as the nodes they control. Otherwise a
+  // recovery between the fade request and its start can bring a bed back forever.
+  const earliest = lives.find((l) => l.fadeFrom !== null && lifeAudible(l, t));
+  const cutoff = earliest ? Math.min(sounds.length - 16, sounds.indexOf(earliest.ev)) : sounds.length - 16;
+  const keep = new Set(lives.filter((l) => l.fadeFrom === null).map((l) => l.ev));
+  return sounds.filter((ev, i) => i >= cutoff || keep.has(ev));
 }
 
 function syncDayNight(effects: SceneRuntime["effects"], scene: Scene, tod: number, t: number) {

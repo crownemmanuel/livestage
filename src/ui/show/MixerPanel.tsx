@@ -59,6 +59,8 @@ export function MixerPanel() {
   const trimmed = Object.keys(useShow.getState().program.mix ?? {}).length > 0;
   const setMix = useShow.getState().setMix;
   const chase = useProject((s) => s.project.chaseMusic !== false);
+  const liveId = useShow((s) => s.program.runtime?.scene.id);
+  const enabledHere = useProject((s) => s.project.scenes.some((x) => x.id === liveId && x.chaseMusic));
 
   return (
     <section className="border-b border-border">
@@ -70,22 +72,22 @@ export function MixerPanel() {
           <span className="text-[12px] text-muted-foreground">{sources.length ? `${sources.length} playing` : "nothing playing"}</span>
         </button>
         <InfoTip side="left">
-          Every sound on the live wall right now: music (violet), voice (blue), ambience (green), effects (orange) and video with its sound on (amber). The speakers it plays on are chosen under Settings → Audio output. Each fader trims that source on the speakers (100% = as designed). Speakers, below: the level of everything sent to each surround speaker (a sound cue&apos;s L / R / B1 / B2, an announcement, thunder); sound on Main is not touched. The levels are saved in the show file, so they stay through takes and reloads,
+          Every sound on the live wall right now: music (violet), voice (blue), ambience (green), effects (orange) and video with its sound on (amber). The speakers it plays on are chosen under Settings → Audio output. Each fader trims that source on the speakers (100% = as designed). Surround speaker levels are under Settings → Audio output. The levels are saved in the show file, so they stay through takes and reloads,
           come back the next time the same sound or video plays, and travel with show packages and cloud sync (taking in a version whose levels differ from the ones set here asks which to keep).
         </InfoTip>
         <ControllerViewButton className="ml-auto" />
         <Button
           variant="ghost"
           size="sm"
-          className={cn("h-6 gap-1 px-1.5 text-[12px]", chase ? "text-violet-400" : "text-muted-foreground")}
+          className={cn("h-6 gap-1 px-1.5 text-[12px]", chase && enabledHere ? "text-violet-400" : "text-muted-foreground")}
           title={
             chase
-              ? "Chase music on jumps is on: firing a cue out of order or taking a scene out of running order starts the music that would be playing there, at the second it would have reached. Click to turn off."
+              ? "Music recall is enabled for selected scenes. Click to disable everywhere. Choose scenes in Settings → Audio output."
               : "Chase music on jumps is off: a jump leaves the music to the cues. Click to turn on."
           }
           onClick={() => useProject.getState().update((p) => void (p.chaseMusic = !chase))}
         >
-          <Music className="size-3" /> Chase {chase ? "on" : "off"}
+          <Music className="size-3" /> Recall {!chase ? "off" : enabledHere ? "on" : "off here"}
         </Button>
         {trimmed && (
           <Button
@@ -142,19 +144,19 @@ export function MixerPanel() {
           })}
         </div>
       )}
-      {open && <SpeakerFaders />}
     </section>
   );
 }
 
 /** One fader per surround speaker: the level of everything sent to it (engine/speakers.ts). Always shown, playing or not. */
-function SpeakerFaders() {
+export function SpeakerFaders() {
   const mix = useShow((s) => s.program.mix);
   const setMix = useShow.getState().setMix;
   const last = useRef(new Map<SpeakerId, number>());
   return (
-    <div className="space-y-1 border-t border-border/60 px-3 pt-2 pb-3">
-      <div className="text-[11px] font-medium text-muted-foreground" title="Everything sent to each surround speaker (Settings → Audio → Surround speakers). Sound on Main is not touched.">Speakers</div>
+    <div className="space-y-1 rounded-lg border border-border/70 p-3">
+      <div className="text-[12.5px] font-semibold">Speaker levels</div>
+      <p className="text-[12px] text-muted-foreground">Everything sent to each surround speaker. Sound on Main is not touched. Saved in the show file.</p>
       {SPEAKERS.map(({ id, label }) => {
         const key = speakerMixKey(id);
         const level = mix?.[key] ?? 1;

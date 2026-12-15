@@ -507,7 +507,7 @@ export function Timeline({ editable = true, target = "preview" }: { editable?: b
             <span className="ml-auto flex items-center gap-1 tabular text-muted-foreground" title="Time since the scene started in the preview">
               <Clock className="size-3" /> scene {fmt(Math.max(0, clock))}
             </span>
-            {src.key !== SCENE_SOURCE && (
+            {src.key !== SCENE_SOURCE && !src.key.startsWith("sound:") && (
               <Button size="xs" variant="outline" className="h-6 border-armed/50 text-armed hover:text-armed" onClick={addMarker} title="Add a marker at the playhead">
                 <Plus /> Marker at {pos.toFixed(1)} s
               </Button>

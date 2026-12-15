@@ -80,6 +80,12 @@ export function SceneSettings({ scene }: { scene: Scene }) {
             Video transitions play full-frame; the destination scene loads underneath and is revealed as the video ends (a fade, or a cut at 0), so there is no black frame.
           </p>
           <SwitchField
+            label="Recall music on cue jumps"
+            hint="On a jump, find the music and ambience for that cue. Normal GO keeps playing. The master switch is in Settings → Audio output."
+            value={!!scene.chaseMusic}
+            onChange={(v) => up((s) => (s.chaseMusic = v))}
+          />
+          <SwitchField
             label="Stop music from earlier scenes"
             hint="On: taking this scene fades out (3 s) the sounds still playing from earlier scenes, music marked 'keep playing into next scene' included. Off: that music carries on through this scene."
             value={!!scene.stopCarriedSounds}

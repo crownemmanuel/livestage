@@ -11,7 +11,7 @@
 import { idleFor, initialSegments, scheduleClip } from "./clipActor";
 import { EFFECT_DEFS } from "./effects";
 import { LAYER_KINDS } from "./runtime";
-import type { AudioRole, ClipActorComponent, ClipSegment, Cue, CueAction, CueFire, IoMessage, MediaMarker, Scene, SceneComponent, SoundLevel } from "./types";
+import type { AudioRole, ClipActorComponent, ClipSegment, Cue, CueAction, CueFire, IoMessage, MediaMarker, Scene, SceneComponent, SceneRuntime, SoundLevel } from "./types";
 
 export type TrackGroup = "picture" | "effects" | "camera" | "sound" | "outputs";
 export type ItemTone = "picture" | "loop" | "held" | "effect" | "music" | "voice" | "ambience" | "sfx" | "sound" | "camera" | "light" | "show";
@@ -120,11 +120,24 @@ const TAKE_FADE = 0.8;
 const round = (n: number) => Math.round(n * 100) / 100;
 const fireMode = (c: Cue): CueFire["mode"] => c.fire?.mode ?? "go";
 
+/** Pin recorded starts for a transport scrub. A manually skipped GO has no start,
+ * but a later GO pressed by the operator is still a real anchor for its sound and follows. */
+export function runCuePins(rt: SceneRuntime, scene: Scene, planGo = false): (number | null | undefined)[] {
+  return scene.cues.map((c) => {
+    const at = rt.firedAt?.[c.id];
+    const go = fireMode(c) === "go";
+    if (at != null && (go || rt.fired?.includes(c.id))) return at / 1000;
+    if (planGo) return undefined;
+    if (go || (rt.jumped && at == null && rt.fired?.includes(c.id))) return null;
+    return undefined;
+  });
+}
+
 /**
  * Lay the scene out. `fixed[i]`, when given, is where cue i starts (scene seconds; null = it does not fire),
  * in place of the plan: the times cues really fired in a run, so the rest lays out from them.
  */
-export function sceneTimeline(scene: Scene, env: TimelineEnv, fixed?: (number | null | undefined)[]): SceneTimeline {
+export function sceneTimeline(scene: Scene, env: TimelineEnv, fixed?: (number | null | undefined)[], learned?: Record<string, number>): SceneTimeline {
   const starts: (number | null)[] = [];
   const cues: TimelineCue[] = [];
   const lastStart = (i: number) => {
@@ -135,13 +148,15 @@ export function sceneTimeline(scene: Scene, env: TimelineEnv, fixed?: (number | 
     const f = cue.fire;
     const tc: TimelineCue = { index: i, id: cue.id, name: cue.name, mode: fireMode(cue), start: null };
     const fx = fixed?.[i];
+    const recorded = learned?.[cue.id];
+    const rehearsal = recorded != null && Number.isFinite(recorded) && recorded >= 0 ? recorded : undefined;
     if (fx !== undefined) tc.start = fx;
     else if (f?.mode === "time") tc.start = Math.max(0, f.at);
     else if (f?.mode === "follow") {
       const prev = i > 0 ? starts[i - 1] : 0;
       tc.start = prev == null ? null : prev + Math.max(0, f.after);
     } else if (f?.mode === "video") {
-      tc.start = markerStart(scene, cue.id, build(scene, starts, env));
+      tc.start = markerStart(scene, cue.id, build(scene, starts, env)) ?? rehearsal ?? null;
     } else {
       const prev = lastStart(i);
       const from = prev?.at ?? 0;
@@ -149,8 +164,9 @@ export function sceneTimeline(scene: Scene, env: TimelineEnv, fixed?: (number | 
       const intro = scene.transition.kind !== "cut" ? Math.max(0, scene.transition.duration) : 0;
       const ran = () => (prev ? cueExtent(build(scene, starts, env), prev.k, from) : intro);
       const guess = () => Math.max(MIN_HOLD, Math.ceil(ran() * 2) / 2);
-      const set = typeof cue.hold === "number" && cue.hold >= 0;
-      tc.hold = set ? cue.hold! : guess();
+      const set = typeof cue.hold === "number" && Number.isFinite(cue.hold) && cue.hold >= 0;
+      // An explicit script wait wins. Never let a stale rehearsal timestamp put a GO before its predecessor.
+      tc.hold = set ? cue.hold! : rehearsal !== undefined && rehearsal >= from ? rehearsal - from : guess();
       tc.holdSet = set;
       tc.holdFrom = from;
       tc.start = from + tc.hold;
@@ -380,6 +396,9 @@ function build(scene: Scene, starts: (number | null)[], env: TimelineEnv): Built
         break;
       case "clock":
         point("show", t, a.op === "pause" ? "Freeze" : a.op === "resume" ? "Resume" : "Freeze / resume", "show", e);
+        break;
+      case "sound.move":
+        if (a.assetId) point(SOUND_TRACK[env.audioRole(a.assetId) ?? "none"].id, t, `Move to ${a.speakers?.length ? a.speakers.join(" + ") : "Main"}`, "sound", e);
         break;
       case "lion":
       case "lion.moveTo":

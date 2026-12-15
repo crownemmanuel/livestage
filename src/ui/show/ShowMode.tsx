@@ -35,6 +35,7 @@ import {
   Volume2,
   X,
   Megaphone,
+  Move,
   Timer,
   Cable,
   Check,
@@ -483,6 +484,7 @@ const ACTION_ICON: Record<CueAction["type"], typeof Play> = {
   clock: Snowflake,
   sound: Volume2,
   "audio.fade": VolumeX,
+  "sound.move": Move,
   send: Send,
   timer: Timer,
   announce: Megaphone,
@@ -796,6 +798,8 @@ export function describeAction(a: import("@/core/types").CueAction): string {
       const planned = a.assetId ? useProject.getState().project.assets.find((x) => x.id === a.assetId && x.planned && !x.url) : undefined;
       return `${planned ? "sound (planned, not downloaded)" : "sound"}${a.speakers?.length ? ` on ${a.speakers.map(speakerLabel).join(" + ")}` : ""}${d}`;
     }
+    case "sound.move":
+      return `move sound to ${a.speakers?.length ? a.speakers.map(speakerLabel).join(" + ") : "Main"} (${a.fade}s)${d}`;
     case "audio.fade":
       return `fade out ${a.which === "all" ? "all audio" : `${a.which.length} sound${a.which.length === 1 ? "" : "s"}`} (${a.fade}s)${d}`;
     case "send":

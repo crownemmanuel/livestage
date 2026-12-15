@@ -3,8 +3,8 @@
 
 import { now, sceneNow } from "@/core/clock";
 import { num, str } from "@/core/effects";
-import { firedAt, lifeAudible, scheduleLevels, soundKey, soundLives, type SoundLife } from "@/core/music";
-import type { LightningStrike, SceneRuntime, SoundEvent, SoundLevel, SpeakerId } from "@/core/types";
+import { firedAt, lifeAudible, panKeys, scheduleLevels, schedulePans, soundKey, soundLives, speakersOfKey } from "@/core/music";
+import type { LightningStrike, SceneRuntime, SoundEvent, SoundLevel, SoundPan, SpeakerId } from "@/core/types";
 import { mixLevel, useShow } from "@/store/show";
 import { registerAudioContext } from "./audioOutput";
 import { attachSpeakers, isSpeakerId, refreshSpeakers, soundOut, startSpeakers } from "./speakers";
@@ -199,11 +199,19 @@ interface CueSound {
   levels?: SoundLevel[];
   /** Surround speakers it plays on (none: the main output). */
   speakers?: SpeakerId[];
+  /** Its moves to other speakers as it plays (see the sound action), timed from its start. */
+  pans?: SoundPan[];
+  /** One gain per set of speakers it is on at some point (speakerSetKey), after `gain`: where its moves crossfade. */
+  outs: Map<string, GainNode> | null;
   /** Scene time (ms) of its run when it started. */
   at: number;
   /** Seconds into the file at context time `ctx0` (less than `trim`: starts that much later). */
   pos: number;
   ctx0: number;
+  /** A scheduled fade belongs to this scene clock. Keep its node reachable until it ends. */
+  stop?: { from: number; seconds: number };
+  /** Own gain, so a delayed fade never disables trim changes or cancels a fade-in. */
+  release?: GainNode;
   src: AudioBufferSourceNode | null;
   gain: GainNode | null;
   /** Its level changes (`levels`), ahead of `gain` (volume × mixer trim, fade-in, fade-out). */
@@ -238,6 +246,27 @@ function stopNode(s: CueSound, seconds: number, delay = 0) {
   s.gain.gain.linearRampToValueAtTime(0.0001, from + seconds);
   s.src.stop(from + seconds + 0.05);
   s.src = s.gain = s.env = null;
+  s.release = undefined;
+  s.outs = null;
+}
+
+/**
+ * Send the sound after its fader to its speakers: one gain per set of speakers it plays on at some point, glided
+ * through its moves (core/music.ts schedulePans). `since`: seconds since it started, now. Sets missing from `outs`
+ * (a move just added) are connected too.
+ */
+function routeOuts(s: CueSound, since: number) {
+  if (!s.gain) return;
+  const ac = audio();
+  s.outs ??= new Map();
+  for (const key of panKeys(s.speakers, s.pans)) {
+    if (s.outs.has(key)) continue;
+    const g = ac.createGain();
+    g.gain.value = 0;
+    s.gain.connect(g).connect(soundOut(ac, speakersOfKey(key)));
+    s.outs.set(key, g);
+  }
+  schedulePans(new Map([...s.outs].map(([k, g]) => [k, g.gain])), s.speakers, s.pans, since, ac.currentTime);
 }
 
 /** Its own fade-out into the end of the file, on `param` at `level`: the file plays `from` s in at context time `at`. */
@@ -276,7 +305,8 @@ function startNode(key: string, s: CueSound, pos: number, fadeIn = 0) {
   // Always its own node, so a glide can change the level changes while it plays.
   const env = ac.createGain();
   scheduleLevels(env.gain, s.levels, since, ac.currentTime);
-  src.connect(env).connect(gain).connect(soundOut(ac, s.speakers));
+  s.release = ac.createGain();
+  src.connect(env).connect(s.release).connect(gain);
   // The live mixer's meter reads it after its fader (engine/meters.ts; nothing is tapped unless it is shown).
   meterSource(soundMixKey(key), gain);
   src.onended = () => {
@@ -287,6 +317,8 @@ function startNode(key: string, s: CueSound, pos: number, fadeIn = 0) {
   s.src = src;
   s.gain = gain;
   s.env = env;
+  s.outs = null;
+  routeOuts(s, since);
   s.pos = pos;
   s.ctx0 = ac.currentTime;
 }
@@ -297,13 +329,19 @@ function startNode(key: string, s: CueSound, pos: number, fadeIn = 0) {
  */
 function glideCueSound(key: string, ev: SoundEvent, rt: SceneRuntime): boolean {
   const s = cueSounds.get(key);
-  if (!s) return false;
+  if (!s || s.evId !== ev.glide?.from || (s.stop && s.stop.from <= sceneNow(rt))) return false;
   s.evId = ev.id;
+  s.runKey = rt.key;
+  s.at = ev.at;
+  s.speakers = ev.speakers;
+  s.pans = ev.pans;
+  if (s.src && s.gain) routeOuts(s, (sceneNow(rt) - ev.at) / 1000);
+  // A move (the sound.move action) changes only where it plays: its level goes on as it was.
+  if (ev.glide?.move) return true;
   s.volume = ev.volume;
   s.levels = ev.levels;
   s.keepPlaying = !!ev.keepPlaying;
   s.fadeOut = Math.max(0, ev.fadeOut ?? 0);
-  // Its runKey stays: it keeps following the clock as carried music (followClock), and a seek leaves it be.
   if (!s.src || !s.gain || !s.env) return true; // held: it resumes at the new level (startNode)
   const ac = audio();
   const t = ac.currentTime;
@@ -324,20 +362,19 @@ function fadeOutCueSound(key: string, seconds: number) {
   stopNode(s, seconds);
 }
 
-/** A sound cue with `fadeOthers` started: fade the other cue sounds it names (or all of them) from `when`. */
-function fadeOthersFor(ev: SoundEvent, when: number, runKey: string) {
-  const f = ev.fadeOthers;
-  if (!f) return;
+/** A delayed fade must still be interruptible by Hold, a seek, a TAKE or audio-host handoff. */
+function scheduleStop(s: CueSound, t: number) {
+  if (!s.stop || !s.src || !s.release) return;
   const ac = audio();
-  const delay = Math.max(0, when - ac.currentTime) + Math.max(0, f.delay ?? 0);
-  const secs = Math.max(0.05, f.fade);
-  for (const [key, s] of [...cueSounds]) {
-    if (key === ev.assetId || (f.which !== "all" && !f.which.includes(soundMixKey(key)))) continue;
-    // Only sound already playing when the fade begins (one queued to start after it plays on).
-    if (s.runKey === runKey && s.at > firedAt(ev) + Math.max(0, f.delay ?? 0) * 1000) continue;
-    cueSounds.delete(key);
-    stopNode(s, secs, delay);
-  }
+  const { from, seconds } = s.stop;
+  const delay = (from - t) / 1000;
+  const start = ac.currentTime + Math.max(0, delay);
+  const end = ac.currentTime + Math.max(0, delay + seconds);
+  const gain = s.release.gain;
+  gain.cancelScheduledValues(start);
+  gain.setValueAtTime(Math.max(0.0001, Math.min(1, (delay + seconds) / seconds)), start);
+  gain.linearRampToValueAtTime(0.0001, end);
+  s.src.stop(end + 0.02);
 }
 
 /**
@@ -348,10 +385,16 @@ function fadeOthersFor(ev: SoundEvent, when: number, runKey: string) {
  */
 function stopSoundsOfOtherRuns(rt: SceneRuntime | null, continues: boolean, seconds = 0.8, carriedFade = 3) {
   const runKey = rt?.key ?? null;
-  // The new run lists what plays on (core/music.ts carriedSounds, or chaseOverPlaying out of order), by event id.
-  const listed = new Set((rt?.sounds ?? []).map((ev) => ev.id));
+  const listed = new Map((rt?.sounds ?? []).map((ev) => [ev.id, ev]));
   for (const [key, s] of [...cueSounds]) {
-    if (s.runKey === runKey || listed.has(s.evId)) continue;
+    if (s.runKey === runKey) continue;
+    const carried = listed.get(s.evId);
+    if (carried && rt) {
+      s.runKey = rt.key;
+      s.at = carried.at;
+      s.stop = carried.scheduledStop;
+      continue;
+    }
     fadeOutCueSound(key, s.keepPlaying && continues ? carriedFade : seconds);
   }
 }
@@ -364,7 +407,7 @@ let lastClock: { key: string; base: number; pausedAt: number | null } | null = n
  * of its own run sits where the scene clock says; one carried over from an earlier scene
  * (keepPlaying) holds and resumes with the wall and moves by as much as the scrub moved it.
  */
-function followClock(rt: SceneRuntime | null) {
+function followClock(rt: SceneRuntime | null, rebuilt: boolean) {
   if (!rt) {
     lastClock = null;
     return;
@@ -380,67 +423,61 @@ function followClock(rt: SceneRuntime | null) {
       if (held && s.src) {
         s.pos = soundPos(s, ac);
         stopNode(s, 0.06);
-      } else if (!held && !s.src) startNode(key, s, s.pos, 0.03);
+      } else if (!held && !s.src) {
+        startNode(key, s, s.pos, 0.03);
+        scheduleStop(s, sceneNow(rt));
+      }
     }
     return;
   }
-  if (prev.base === c.base && prev.pausedAt === c.pausedAt) return;
+  // A rebuild replaces all nodes from its snapshot, except an explicit leave-audio-alone rewind.
+  if (rebuilt || (prev.base === c.base && prev.pausedAt === c.pausedAt)) return;
   const t = now();
-  // How far the scene jumped (a scrub); a hold or a resume alone moves it by nothing.
-  const jump = (c.pausedAt ?? t) - c.base - ((prev.pausedAt ?? t) - prev.base);
   for (const [key, s] of [...cueSounds]) {
-    const pos = s.runKey === rt.key ? (sceneNow(rt, t) - s.at) / 1000 + s.trim : soundPos(s, ac) + jump / 1000;
+    const pos = (sceneNow(rt, t) - s.at) / 1000 + s.trim;
     stopNode(s, 0.06);
     if (pos >= s.buf.duration && !s.loop) {
       cueSounds.delete(key);
       continue;
     }
     if (held) s.pos = pos;
-    else startNode(key, s, pos, 0.03);
+    else {
+      startNode(key, s, pos, s.stop ? 0 : 0.03);
+      scheduleStop(s, sceneNow(rt, t));
+    }
   }
 }
 
 /** Fade-in (s) of a sound that starts part-way through: the music chase, or music brought back after a restart. */
 const RESUME_FADE = 0.5;
 
-/**
- * Start a cue sound. `resume` (a chased or carried sound, or one this host missed: it restarted, or took over):
- * start where the scene clock says it is, however late, with a short fade-in, and carry out a fade-out that is
- * already due (`resume.fadeFrom`, scene ms).
- */
-async function playCueSound(key: string, url: string, ev: SoundEvent, runKey: string, wallAt: number, resume?: SoundLife) {
+/** Resolve against the current snapshot *after* decoding. Even keepPlaying needs an
+ * actual carry into the new scene. An older decode must never replace a newer copy. */
+async function playCueSound(key: string, url: string, id: string, resume: boolean) {
   const buf = await loadBuffer(url);
-  // This window handed the sound over (the output window came up) while the file loaded: the new host plays it.
   if (!isAudioHost()) return;
   const rt = useShow.getState().program.runtime;
-  const own = rt?.key === runKey;
-  // Its scene was replaced while the file loaded.
-  if (!own && !ev.keepPlaying) return;
+  if (!rt || cueSounds.get(key)?.evId === id) return;
+  const life = soundLives(rt.sounds ?? []).reverse().find((l) => l.ev.assetId === key);
+  if (!life || life.ev.id !== id) return;
+  const ev = life.ev;
+  const t = sceneNow(rt);
+  if (life.fadeFrom !== null && t >= life.fadeFrom + life.fadeSecs * 1000) return;
   const trim = Math.min(Math.max(0, ev.trimStart ?? 0), buf.duration);
-  // Seconds since it started; the file is `trim` further in.
-  let since = own ? (sceneNow(rt!) - ev.at) / 1000 : (now() - wallAt) / 1000;
-  let at = ev.at;
-  // A little late (still decoding): start from the top rather than cut its first words.
-  if (!resume && since > 0 && since < 1.5) {
-    at += since * 1000;
-    since = 0;
-  }
+  const since = (t - ev.at) / 1000;
   const pos = since + trim;
   const old = cueSounds.get(key);
   if (old) stopNode(old, 0.15, Math.max(0, -since));
   cueSounds.delete(key);
   if (pos >= buf.duration && !ev.loop) return;
-  const s: CueSound = { evId: ev.id, buf, volume: ev.volume, runKey, keepPlaying: !!ev.keepPlaying, loop: !!ev.loop, trim, fadeOut: Math.max(0, ev.fadeOut ?? 0), levels: ev.levels, speakers: ev.speakers, at, pos, ctx0: 0, src: null, gain: null, env: null };
+  const s: CueSound = { evId: ev.id, buf, volume: ev.volume, runKey: rt.key, keepPlaying: !!ev.keepPlaying, loop: !!ev.loop, trim, fadeOut: Math.max(0, ev.fadeOut ?? 0), levels: ev.levels, speakers: ev.speakers, pans: ev.pans, outs: null, at: ev.at, pos, ctx0: 0, src: null, gain: null, env: null };
   cueSounds.set(key, s);
-  // A fade-in already under way when the file is ready picks up where it should be.
-  let fadeIn = ev.fadeIn ? Math.max(0, ev.fadeIn - Math.max(0, since)) : 0;
+  if (life.fadeFrom !== null) s.stop = { from: life.fadeFrom, seconds: life.fadeSecs };
+  let fadeIn = Math.max(0, (ev.fadeIn ?? 0) - Math.max(0, since));
   if (resume && since > 0) fadeIn = Math.max(fadeIn, RESUME_FADE);
-  if (rt?.clock.pausedAt == null) startNode(key, s, pos, fadeIn);
-  if (resume?.fadeFrom != null && own) {
-    const t = sceneNow(rt!);
-    const left = resume.fadeFrom + resume.fadeSecs * 1000 - Math.max(t, resume.fadeFrom);
-    cueSounds.delete(key);
-    stopNode(s, Math.max(0.05, left / 1000), Math.max(0, (resume.fadeFrom - t) / 1000));
+  if (rt.clock.pausedAt == null) {
+    startNode(key, s, pos, s.stop && s.stop.from <= t ? 0 : fadeIn);
+    scheduleStop(s, t);
   }
 }
 
@@ -527,50 +564,60 @@ export function startProgramAudio(isHost: () => boolean): () => void {
    * chase or a TAKE handed over part-way, comes back where it would be now if it is still sounding: music resumes
    * at the right second rather than being lost or starting over.
    */
-  const handleSounds = (sounds: SoundEvent[]) => {
-    const s = useShow.getState();
-    const rt = s.program.runtime;
+  const handleSounds = (sounds: SoundEvent[], rebuilt = false) => {
+    const state = useShow.getState();
+    const rt = state.program.runtime;
     if (!rt || !isHost()) return;
     const t = sceneNow(rt);
-    let lives: Map<SoundEvent, SoundLife> | null = null;
-    for (const ev of sounds) {
-      if (heard.has(ev.id)) continue;
-      // A window just (re)opened may have the live state before the media library: try again when it comes.
-      if (ev.assetId && !s.assets.some((a) => a.id === ev.assetId)) continue;
-      heard.add(ev.id);
-      // Judged on the scene clock: a sound fired while the scene is held waits for the resume.
-      const fired = firedAt(ev);
-      const late = t - fired > 1500;
-      // When its file began (a glide carries on a file that began earlier).
-      const wallAt = rt.clock.base + ev.at;
-      // Fades others as it starts (a chase's stop has no file and only does this); one from before has done so.
-      if (!late && !ev.chase) fadeOthersFor(ev, audio().currentTime + Math.max(0, (rt.clock.base + fired - now()) / 1000), rt.key);
-      const asset = ev.assetId ? s.assets.find((a) => a.id === ev.assetId) : undefined;
-      // A planned sound (not downloaded yet) has no file: its fades still happen, nothing plays.
-      if (!asset || !asset.url) continue;
-      // Carries on the copy playing here; not playing here (this host just came up): it comes back below.
-      if (ev.glide && glideCueSound(asset.id, ev, rt)) continue;
-      if (!late && !ev.chase && !ev.glide) {
-        void playCueSound(asset.id, asset.url, ev, rt.key, wallAt).catch((e) => console.warn("sound failed", e));
+    const latest = new Map(soundLives(sounds).map((l) => [l.ev.assetId, l]));
+    for (const [key, life] of latest) {
+      const { ev, fadeFrom, fadeSecs } = life;
+      const playing = cueSounds.get(key);
+      if (playing?.evId === ev.id) {
+        heard.add(ev.id);
+        if (fadeFrom != null && (playing.stop?.from !== fadeFrom || playing.stop.seconds !== fadeSecs)) {
+          playing.stop = { from: fadeFrom, seconds: fadeSecs };
+          scheduleStop(playing, t);
+        }
         continue;
       }
-      lives ??= new Map(soundLives(rt.sounds ?? []).map((l) => [l.ev, l]));
-      const life = lives.get(ev);
-      if (!life || !lifeAudible(life, t)) continue;
-      void playCueSound(asset.id, asset.url, ev, rt.key, wallAt, life).catch((e) => console.warn("sound failed", e));
+      if (heard.has(ev.id)) continue;
+      const asset = state.assets.find((a) => a.id === key);
+      if (!asset?.url) continue;
+      heard.add(ev.id);
+      if (fadeFrom != null && !lifeAudible(life, Math.max(t, ev.at))) continue;
+      if (ev.glide && glideCueSound(key, ev, rt)) {
+        if (playing && fadeFrom != null) {
+          playing.stop = { from: fadeFrom, seconds: fadeSecs };
+          scheduleStop(playing, t);
+        }
+        continue;
+      }
+      const resume = rebuilt || !!ev.chase || !!ev.glide || t - firedAt(ev) > 1500;
+      void playCueSound(key, asset.url, ev.id, resume).catch((e) => {
+        heard.delete(ev.id);
+        console.warn("sound failed", e);
+      });
     }
   };
 
-  /**
-   * A seek rebuilt the live run (seekScene): its sounds are now the ones of the moment it went to. Sounds this
-   * run started are let go and the rebuilt ones come back where the clock says (handleSounds, as after a
-   * restart); music carried in from earlier scenes moves with the clock (followClock), and comes back if a
-   * cue of this scene had faded it before the seek went back.
-   */
+  /** Stop old nodes before following a rebuilt clock. A carried sound may have ended or
+   * been faded at the destination. A rewind with recall off explicitly retains its ids. */
   const resync = (rt: SceneRuntime) => {
     if (!isHost()) return;
-    for (const [key, s] of [...cueSounds]) if (s.runKey === rt.key) fadeOutCueSound(key, 0.08);
-    for (const ev of rt.sounds ?? []) if (ev.assetId && !cueSounds.has(ev.assetId)) heard.delete(ev.id);
+    const t = sceneNow(rt);
+    for (const [key, s] of [...cueSounds]) {
+      const ev = rt.preserveAudio && rt.sounds?.find((x) => x.id === s.evId);
+      if (ev) {
+        s.at = ev.at;
+        s.stop = ev.scheduledStop;
+        if (!s.src && rt.clock.pausedAt === null) {
+          startNode(key, s, (t - s.at) / 1000 + s.trim, 0.03);
+          scheduleStop(s, t);
+        }
+      } else fadeOutCueSound(key, 0.06);
+    }
+    for (const ev of rt.sounds ?? []) heard.delete(ev.id);
   };
 
   /** Hand over: a window that stops being the audio host lets its sounds go, so they are never doubled. */
@@ -630,14 +677,15 @@ export function startProgramAudio(isHost: () => boolean): () => void {
       // with the gap, so let handleSounds bring back the ones still sounding, where the clock says.
       if (!prev.program.runtime && s.program.runtime) for (const ev of s.program.runtime.sounds ?? []) if (ev.assetId && !cueSounds.has(ev.assetId)) heard.delete(ev.id);
     }
-    if (s.program.runtime !== prev.program.runtime) followClock(s.program.runtime);
     const rebuilt = s.program.runtime?.rebuiltAt;
-    if (rebuilt && rebuilt !== prev.program.runtime?.rebuiltAt && runKey === (prev.program.runtime?.key ?? null)) resync(s.program.runtime!);
+    const changed = !!rebuilt && rebuilt !== prev.program.runtime?.rebuiltAt;
+    if (changed && runKey === (prev.program.runtime?.key ?? null)) resync(s.program.runtime!);
+    if (s.program.runtime !== prev.program.runtime) followClock(s.program.runtime, changed);
     if (s.program.mix !== prev.program.mix) applyMix();
     const a = s.program.runtime?.strikes;
     if (a && a !== prev.program.runtime?.strikes) handleStrikes(a);
     const b = s.program.runtime?.sounds;
-    if (b && (b !== prev.program.runtime?.sounds || s.assets !== prev.assets || rebuilt !== prev.program.runtime?.rebuiltAt)) handleSounds(b);
+    if (b && (b !== prev.program.runtime?.sounds || s.assets !== prev.assets || rebuilt !== prev.program.runtime?.rebuiltAt)) handleSounds(b, changed);
   });
   return () => {
     unsub();

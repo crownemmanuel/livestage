@@ -106,6 +106,7 @@ if (status.error) {
   const firstScene = scenes.json?.[0]?.scenes?.[0]?.id ?? scenes.json?.[0]?.id;
   if (firstScene) {
     const music = await call("music_at", { scene: firstScene });
+    ok("music recall plan and switches", Array.isArray(music.json?.plan) && typeof music.json.master === "boolean" && typeof music.json.sceneEnabled === "boolean" && music.json.chase === (music.json.master && music.json.sceneEnabled));
     ok("music_at", Array.isArray(music.json?.sounds), music.error ?? `${music.json?.sounds?.length} sound(s) at the top of ${music.json?.scene?.name}, chase ${music.json?.chase ? "on" : "off"}`);
   }
   const fc = await call("fader_controller");
@@ -121,11 +122,14 @@ if (status.error) {
   ok("stagemics_status", !sm.error, sm.error ?? `StageMics ${typeof sm.json === "string" ? sm.json : sm.json?.reach}`);
   const io = await call("schema", { topic: "io" });
   ok("schema io lists StageMics messages", ["sound"].every((t) => io.json?.io?.outgoing?.some((m: { type: string }) => m.type === t)), io.error ?? "");
+  const ca = await call("schema", { topic: "cueActions" });
+  ok("schema cueActions has sound.move (speaker moves)", !!ca.json?.cueActions?.types?.some((t: { type: string }) => t.type === "sound.move"), ca.error ?? "");
   const wv = await call("wall_video");
   ok("wall_video", typeof wv.json?.on === "boolean", wv.error ?? `wall video ${wv.json?.on ? `${wv.json.state}, ${wv.json.viewers} viewers` : "off"}`);
   const net = await call("network_peers");
   ok("network_peers", typeof net.json?.running === "boolean" && Array.isArray(net.json?.peers), net.error ?? `${net.json?.running ? `ctl ${net.json.ctl}` : "not running"}, ${net.json?.peers?.length ?? 0} peers`);
   const sl = await call("stagelight_status");
+  ok("StageLight timecode status", typeof sl.json?.timecode?.available === "boolean" && Array.isArray(sl.json.timecode.pages));
   ok("stagelight_status", typeof sl.json?.enabled === "boolean", sl.error ?? `link ${sl.json?.enabled ? `${sl.json.host}:${sl.json.port}, ${sl.json.reach}` : "off"}`);
   const br = await call("bridge_status");
   ok("bridge_status", typeof br.json?.enabled === "boolean", br.error ?? `link ${br.json?.enabled ? `${br.json.host}:${br.json.port}, ${br.json.answering ? "answering" : "not answering"}` : "off"}`);

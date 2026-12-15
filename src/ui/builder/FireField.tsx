@@ -92,6 +92,24 @@ export function FireField({ scene, cue, index }: { scene: Scene; cue: Cue; index
         }}
         options={options}
       />
+      {mode === "go" && (
+        <label className="flex items-center gap-1 text-muted-foreground" title="Estimated wait after the previous cue for the timeline and music recall. GO stays manual.">
+          Planned wait
+          <input type="number" min={0} step="any" placeholder="Auto" className="h-6 w-16 rounded border border-input bg-transparent px-1 tabular"
+            key={cue.id + "/" + cue.hold} defaultValue={cue.hold ?? ""}
+            onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+            onBlur={(e) => {
+              const input = e.currentTarget;
+              if (!input.validity.valid) { input.value = String(cue.hold ?? ""); return; }
+              const hold = input.value === "" ? undefined : input.valueAsNumber;
+              if (hold !== cue.hold) upd((s) => {
+                const c = s.cues.find((x) => x.id === cue.id);
+                if (c) c.hold = hold;
+              });
+            }} />
+          s
+        </label>
+      )}
       {cue.fire?.mode === "time" && (
         <>
           <NumberInput className="h-6 w-16 text-[11px]" value={cue.fire.at} min={0} step={0.5} onChange={(at) => setFire({ mode: "time", at })} />

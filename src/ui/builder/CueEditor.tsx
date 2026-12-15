@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { create } from "zustand";
-import { ArrowDown, ArrowRightLeft, ArrowUp, Clapperboard, Projector, Copy, CornerDownRight, Megaphone, Timer as TimerIcon, Crop, Eye, Footprints, Gauge, Image, LampCeiling, Layers, Lightbulb, ListOrdered, MapPin, MessageSquareText, PawPrint, Play, Plus, Power, Radio, Route, SlidersHorizontal, SlidersVertical, Snowflake, Sparkles, Sun, Timer, Trash2, Users, Video, Volume2, VolumeX, X } from "lucide-react";
+import { ArrowDown, ArrowRightLeft, ArrowUp, Clapperboard, Projector, Copy, CornerDownRight, Megaphone, Timer as TimerIcon, Crop, Eye, Footprints, Gauge, Image, LampCeiling, Layers, Lightbulb, ListOrdered, Move, MapPin, MessageSquareText, PawPrint, Play, Plus, Power, Radio, Route, SlidersHorizontal, SlidersVertical, Snowflake, Sparkles, Sun, Timer, Trash2, Users, Video, Volume2, VolumeX, X } from "lucide-react";
 import { driverLayers } from "@/core/drive";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -54,6 +54,7 @@ export const ACTION_INFO: Record<MenuType, { label: string; icon: ReactNode }> =
   bridge: { label: "Bridge (projector)", icon: <Projector /> },
   sound: { label: "Play sound", icon: <Volume2 /> },
   "audio.fade": { label: "Fade out audio", icon: <VolumeX /> },
+  "sound.move": { label: "Move sound to speakers", icon: <Move /> },
   announce: { label: "Announcement", icon: <Megaphone /> },
   timer: { label: "Show timer", icon: <TimerIcon /> },
   clip: { label: "Video clip", icon: <Clapperboard /> },
@@ -77,7 +78,7 @@ export const ACTION_INFO: Record<MenuType, { label: string; icon: ReactNode }> =
 };
 
 export const MENU: { group: string; types: MenuType[] }[] = [
-  { group: "Lighting & sound", types: ["hog", "stagelight", "soundApp", "blackout", "bridge", "sound", "audio.fade", "announce", "send"] },
+  { group: "Lighting & sound", types: ["hog", "stagelight", "soundApp", "blackout", "bridge", "sound", "audio.fade", "sound.move", "announce", "send"] },
   { group: "Picture", types: ["clip", "layer", "background", "effect", "effect.param", "media.speed", "drive", "timeOfDay", "names", "route"] },
   { group: "Camera", types: ["camera", "framing"] },
   { group: "Show", types: ["takeScene", "timer", "clock"] },
@@ -155,6 +156,8 @@ export function defaultAction(type: CueActionType, scene: Scene, scenes: Scene[]
       return { type, assetId: null, volume: 1, delay: 0, keepPlaying: false, loop: false, fadeOthers: null };
     case "audio.fade":
       return { type, which: [], fade: 2, delay: 0 };
+    case "sound.move":
+      return { type, assetId: scene.cues.flatMap((c) => c.actions).flatMap((x) => (x.type === "sound" && x.assetId ? [x.assetId] : []))[0] ?? null, speakers: [], fade: 4, delay: 0 };
     case "send":
       return { type, message: defaultMessage("osc"), delay: 0 };
     case "timer":
@@ -546,6 +549,27 @@ export function ActionRow({ a, scene, scenes, onChange, onRemove }: { a: CueActi
               + level change
             </button>
           </div>
+          <div className="flex w-full flex-wrap items-center gap-1">
+            {(a.pans ?? []).map((m, i) => {
+              const set = (p: Partial<typeof m>) => onChange({ ...a, pans: (a.pans ?? []).map((x, j) => (j === i ? { ...x, ...p } : x)) });
+              return (
+                <span key={i} className="flex items-center gap-1 rounded border border-border px-1" title="A move to other speakers as it plays (a crowd walking from one side to the other). Timed from when the sound starts; it crossfades over the fade and stays there.">
+                  {lbl("after s")}
+                  <NumberInput className="h-6 w-12" value={m.at} min={0} step={0.5} onChange={(v) => set({ at: Math.max(0, v) })} />
+                  {lbl("move to")}
+                  <SpeakerChooser value={m.speakers} onChange={(v) => set({ speakers: v ?? [] })} />
+                  {lbl("over s")}
+                  <NumberInput className="h-6 w-12" value={m.fade ?? 0} min={0} step={0.5} onChange={(v) => set({ fade: Math.max(0, v) })} />
+                  <button type="button" className="px-0.5 text-muted-foreground hover:text-destructive" aria-label="Remove speaker move" onClick={() => onChange({ ...a, pans: (a.pans ?? []).filter((_, j) => j !== i) })}>
+                    ×
+                  </button>
+                </span>
+              );
+            })}
+            <button type="button" className="rounded border border-dashed border-border px-1.5 py-0.5 text-[10.5px] text-muted-foreground hover:text-foreground" onClick={() => onChange({ ...a, pans: [...(a.pans ?? []), { at: 10, speakers: [], fade: 5 }] })}>
+              + speaker move
+            </button>
+          </div>
           {lbl("as it starts")}
           {sel(
             !a.fadeOthers ? "keep" : a.fadeOthers.which === "all" ? "all" : "chosen",
@@ -584,6 +608,17 @@ export function ActionRow({ a, scene, scenes, onChange, onRemove }: { a: CueActi
               })}
             </div>
           )}
+        </>
+      );
+      break;
+    case "sound.move":
+      body = (
+        <>
+          <AssetPickerButton types={["audio"]} value={a.assetId} onChange={(v) => onChange({ ...a, assetId: v })} placeholder="Choose the sound…" title="The sound to move (it must be playing when the cue fires)" className="h-6 w-[220px] text-[11px]" />
+          {lbl("to")}
+          <SpeakerChooser value={a.speakers} onChange={(v) => onChange({ ...a, speakers: v ?? [] })} />
+          {lbl("over s")}
+          <NumberInput className="h-6 w-12" value={a.fade} min={0} step={0.5} onChange={(v) => onChange({ ...a, fade: Math.max(0, v) })} />
         </>
       );
       break;

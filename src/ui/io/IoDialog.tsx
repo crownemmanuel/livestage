@@ -10,14 +10,15 @@ import { pingSoundApp, SOUND_ALIVE_MS, useSoundApp } from "@/engine/soundApp";
 import type { HogItem, HogKind, IoAction, IoMatch, IoSettings, IoTrigger } from "@/core/types";
 import { describeIncoming, describeMatch, HOG_KIND_LABEL, hogTarget, injectIncoming, matchFromIncoming, refreshMidiPorts, sendMessage, useIo, type IoLogEntry } from "@/engine/io";
 import { describeIoAction } from "@/engine/operator";
-import { pingStageLight, requestStageLightCatalog, STAGELIGHT_ALIVE_MS, useStageLight } from "@/engine/stageLight";
-import { STAGELIGHT_DEFAULT_PORT } from "@/core/stageLight";
+import { pingStageLight, requestStageLightCatalog, STAGELIGHT_ALIVE_MS, timecodeStatus, useStageLight } from "@/engine/stageLight";
+import { findCatalogPage, STAGELIGHT_DEFAULT_PORT } from "@/core/stageLight";
 import { useProject } from "@/store/project";
 import { NumberInput, Section, SelectBox } from "../fields";
 import { InfoTip } from "../kit";
 import { MessageFields, defaultMessage } from "./MessageFields";
 import { AudioOutputPicker } from "../show/AudioOutputPicker";
 import { SpeakerSetupPanel } from "../show/SpeakerPicker";
+import { SpeakerFaders } from "../show/MixerPanel";
 import { WallVideoPanel } from "./WallVideoPanel";
 import { LinkTest, StageNetOverview, StageNetPicker, ThisComputerLine } from "./StageNetPanel";
 import { TakeoverBanner } from "../TakeoverBanner";
@@ -119,15 +120,40 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
       {section === "soundApp" && <SoundAppSection />}
       {section === "audio" && (
         <div className="space-y-3">
+          <MusicRecallSettings />
           <AudioOutputPicker inCard />
           <p className="text-[12px] leading-relaxed text-muted-foreground">Cue sounds, thunder, announcements and video sound all play here. Dante Virtual Soundcard shows in the list, at the top, when it is running (on Windows the app asks Windows once to name its outputs; it never records). The choice belongs to this computer, not the show file.</p>
           <SpeakerSetupPanel />
+          <SpeakerFaders />
         </div>
       )}
       {section === "workspace" && <WorkspaceSection />}
       {section === "monitor" && <LogTab />}
       {section === "network" && <StageNetOverview />}
     </SidebarDialog>
+  );
+}
+
+function MusicRecallSettings() {
+  const enabled = useProject((s) => s.project.chaseMusic !== false);
+  const scenes = useProject((s) => s.project.scenes);
+  return (
+    <div className="space-y-2 rounded-lg border border-border/70 p-3">
+      <SwitchRow label="Recall music on jumps" checked={enabled}
+        hint="Master switch for all scenes. Turning it off leaves current playback and scene selections intact. Hold and scrub always work."
+        onChange={(v) => useProject.getState().update((p) => { p.chaseMusic = v; })} />
+      <details className="text-[12px]">
+        <summary className="cursor-pointer">Choose scenes · {scenes.filter((s) => s.chaseMusic).length} selected</summary>
+        <div className="mt-2 max-h-52 space-y-2 overflow-y-auto">
+          {scenes.map((s) => (
+            <label key={s.id} className="flex items-center gap-2">
+              <input type="checkbox" checked={!!s.chaseMusic} onChange={(e) => useProject.getState().updateScene(s.id, (x) => { x.chaseMusic = e.target.checked; })} />
+              {s.name}
+            </label>
+          ))}
+        </div>
+      </details>
+    </div>
   );
 }
 
@@ -235,6 +261,48 @@ function ConsoleSection() {
   );
 }
 
+function TimecodePages() {
+  const [io, set] = useIoSettings();
+  const scenes = useProject((s) => s.project.scenes);
+  const link = io.stagelight;
+  const { pages, available, active, error } = timecodeStatus();
+  const linked = new Set<string>();
+  for (const s of scenes) for (const cue of s.cues) for (const a of cue.actions) {
+    if (a.type !== "send" || a.message.type !== "stagelight" || a.message.op !== "goCue" || !a.message.page) continue;
+    linked.add(findCatalogPage(link.catalog, a.message.page)?.id ?? a.message.page);
+  }
+  const choices = new Set([...pages, ...linked, ...(link.catalog?.pages.map((p) => p.id) ?? [])]);
+  return (
+    <div className="space-y-2 rounded-lg border border-border/70 p-3 text-[12px]">
+      <div className="flex items-center justify-between gap-2">
+        <strong>Follow media timecode</strong>
+        <span className={available ? "text-preview" : "text-muted-foreground"}>
+          {active ? active.page + " · " + active.entry + " · " + active.seconds.toFixed(1) + " s" + (active.paused ? " · held" : "") : available ? "Desk ready" : "Standard GO only"}
+        </span>
+      </div>
+      <p className="text-muted-foreground">Select pages that follow a song or video. Hold, scrub and resume move the lights with Program. Requires a StageLight desk that supports timecode.</p>
+      {error && <p className="text-destructive">{error}</p>}
+      {choices.size ? (
+        <details>
+          <summary className="cursor-pointer">Choose pages · {pages.length} selected</summary>
+          <div className="mt-2 grid max-h-48 grid-cols-2 gap-2 overflow-y-auto">
+            {[...choices].map((id) => (
+              <label key={id} className="flex items-center gap-2">
+                <input type="checkbox" checked={pages.includes(id)} onChange={(e) => set((x) => {
+                  x.stagelight.timecodePages = e.target.checked ? [...pages, id] : pages.filter((p) => p !== id);
+                })} />
+                <span>{findCatalogPage(link.catalog, id)?.name ?? id}
+                  {!linked.has(id) && <span className="text-muted-foreground"> · no cue linked</span>}
+                </span>
+              </label>
+            ))}
+          </div>
+        </details>
+      ) : <p>Add a StageLight GO to a specific cue to list its page here.</p>}
+    </div>
+  );
+}
+
 function StageLightSection() {
   const [io, set] = useIoSettings();
   const st = useIo();
@@ -332,6 +400,7 @@ function StageLightSection() {
           </Button>
         </div>
       )}
+      <TimecodePages />
       <WallVideoPanel />
       <SwitchRow
         label="Mirror TAKE and GO as named triggers"

@@ -144,6 +144,14 @@ Pages and cues are StageLight's own: a name (case-insensitive), an ID, or a 1-ba
 
 **Mirror TAKE and GO as named triggers** (Settings → StageLight): every live TAKE also sends `/stagelight/trigger "scene.<code>"` and every GO `/stagelight/trigger "cue.<code>.<n>"`, with the running-order code the operator sees (`scene.12`, `scene.1.2`, `cue.12.3`). Map only the ones that should do something in StageLight; StageLight refuses the others, which is expected and logged as info, not as an error. Nothing is mirrored from the preview.
 
+### Follow media timecode
+
+In **Settings → StageLight → Follow media timecode**, check the pages that should follow the program clock. Leave other pages unchecked. Clearing the list disables sync. The setting is independent of music recall. To use a different version of a lighting sequence, change the page and entry in the scene’s **StageLight → GO cue** action as well. Checking a page alone never changes cue assignments or starts playback.
+
+Place an absolute GO cue at the start of the song or clip, with the same delay as the media. Each later absolute GO anchors the next section. The desk resolves auto-follows and effect phase from that entry. While held, select the video or song in transport, scrub and resume. Skipped lighting entries do not replay their outgoing sends. A seek before the first anchor releases the clocked page. Named triggers and GO-next have no absolute position and cannot serve as anchors.
+
+A recent `/stagelight/hello` with `timecode-v1` as argument eight enables this mode. Without it, normal cue sends continue. The operator sends `/stagelight/timecode` instead of an additional GO on selected pages. Arguments are page ID, entry ID, elapsed seconds since that GO, state (1 playing, 0 held, −1 detach, −2 release), session ID, increasing sequence number and an optional integer 1 on a seek. Updates follow clock changes and repeat every 250 ms. The displayed sender position is local. UDP does not confirm receipt of each update. Test with StageLight output disarmed before a show.
+
 ### Recipe: a light cue on the lion's leap
 
 1. In StageLight, map a named trigger `lion.leap` to *GO cue* "Act 1" cue 4 (its auto-follow chain runs from there).

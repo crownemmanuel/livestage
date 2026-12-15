@@ -12,7 +12,7 @@ import { knownDuration, probeDurations } from "./transport";
 export function timelineEnv(assets: Asset[], scenes: Scene[]): TimelineEnv {
   const byId = new Map(assets.map((a) => [a.id, a]));
   return {
-    duration: (id) => knownDuration(id) ?? (id ? byId.get(id)?.planned?.duration : undefined),
+    duration: (id) => (id ? byId.get(id)?.probe?.duration_s : undefined) || knownDuration(id) || (id ? byId.get(id)?.planned?.duration : undefined),
     assetName: (id) => byId.get(id)?.name ?? "missing sound",
     audioRole: (id) => audioRoleOf(byId.get(id)),
     describeMessage,

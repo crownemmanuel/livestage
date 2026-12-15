@@ -23,6 +23,7 @@
     "sound:check": "node sound/check.ts",
     "sound:emulator": "cd firebase && npx -y firebase-tools@15.34.0 emulators:start --only auth,database --project demo-sls",
     "fake-dlive": "node scripts/fake-dlive.ts",
+    "playback:check": "node scripts/playback-check.ts",
     "stagelight:check": "node scripts/stagelight-check.ts",
     "stagenet:check": "node scripts/stagenet-check.ts"
   },

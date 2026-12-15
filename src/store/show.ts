@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { now } from "@/core/clock";
-import { carriedSounds, chaseOverPlaying } from "@/core/music";
+import { carriedSounds } from "@/core/music";
 import { applyCommand, createPoses, createRuntime, reconcileRuntime, type Command } from "@/core/runtime";
 import type { OutputStatus } from "@/core/bus";
 import { defaultOutput } from "@/core/factories";
@@ -158,9 +158,8 @@ export const useShow = create<ShowStore>((set, get) => ({
     const startedAt = wall + TAKE_PREROLL_MS;
     let runtime = createRuntime(scene, startedAt);
     const carried = continues && !program.standby && !scene.stopCarriedSounds && program.runtime ? carriedSounds(program.runtime, startedAt, wall) : [];
-    // Out of order, music already playing about where the chase wants it carries on rather than starting again.
-    const chased = !continues && !program.standby && program.runtime ? chaseOverPlaying(program.runtime, startedAt, wall, chase) : chase;
-    runtime.sounds = [...carried, ...chased];
+    runtime.sounds = [...carried, ...chase];
+    runtime.initialSounds = runtime.sounds;
     let poses = createPoses(scene);
     if (rebuild) ({ rt: runtime, poses } = rebuild(runtime));
     const instant = spec.kind === "cut" || spec.duration <= 0;

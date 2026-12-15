@@ -4,10 +4,17 @@
 // Sends are fire-and-forget UDP: nothing here waits on StageLight during the show.
 
 import { create } from "zustand";
+import { now, sceneNow } from "@/core/clock";
+import { uid } from "@/core/ids";
+import { useShow } from "@/store/show";
 import { isTauri } from "@/core/platform";
 import {
   catalogStep,
   formatOsc,
+  lightAnchorAfter,
+  pageFollowsClock,
+  stageLightTimecode,
+  type LightAnchor,
   mirrorCueName,
   mirrorTakeName,
   parseStageLightReply,
@@ -19,7 +26,7 @@ import {
   type StageLightCatalog,
   type StageLightReply,
 } from "@/core/stageLight";
-import type { IoSettings, StageLightMessage } from "@/core/types";
+import type { IoSettings, SceneRuntime, StageLightMessage } from "@/core/types";
 import { useProject } from "@/store/project";
 
 type Hello = Extract<StageLightReply, { kind: "hello" }>;
@@ -169,11 +176,88 @@ export function stageLightWire(m: StageLightMessage): string[] {
   }
 }
 
+// Only the operator transmits. We acquire a page on a real cue or explicit transport
+// action, never on app launch, a settings edit, a hello, or restoration of live state.
+const session = uid("ls");
+let sequence = 0;
+let active: { anchor: LightAnchor; key: string; link: string; sent: number; paused: boolean; seek: boolean } | null = null;
+let lastFailure = "";
+
+function supportsTimecode(io: IoSettings | undefined) {
+  const hello = useStageLight.getState().hello;
+  return !!(io?.stagelight?.enabled && io.osc.enabled && hello?.timecode && !hello.manualTakeover && stageLightReach() === "answering");
+}
+
+export function timecodeStatus() {
+  const io = settings();
+  const rt = useShow.getState().program.runtime;
+  return {
+    pages: io?.stagelight?.timecodePages ?? [],
+    available: supportsTimecode(io),
+    error: lastFailure || null,
+    active: active && rt && active.key === rt.key ? {
+      page: active.anchor.page, entry: active.anchor.entry, paused: rt.clock.pausedAt !== null,
+      seconds: Math.round(Math.max(0, sceneNow(rt) - active.anchor.at)) / 1000, sequence,
+    } : null,
+  };
+}
+
+function transmit(io: IoSettings, anchor: LightAnchor, t: number, state: 0 | 1 | -1 | -2, seek = false) {
+  const packet = stageLightTimecode(anchor, t, state, session, ++sequence, seek);
+  void oscSend(io, packet.address, packet.args).then(() => { lastFailure = ""; }, (e) => {
+    if (lastFailure !== String(e)) log("error", "StageLight timecode: " + String(e));
+    lastFailure = String(e);
+  });
+}
+
+/** -1 hands playback back to the desk. -2 releases only our page on a rewind before its GO. */
+function detach(state: -1 | -2 = -1) {
+  const io = settings();
+  if (active && io && active.link === linkKey() && supportsTimecode(io)) transmit(io, active.anchor, active.anchor.at, state);
+  active = null;
+}
+
+/** Begin or reposition one opted-in page. False keeps the ordinary one-shot GO path. */
+export function clockStageLight(rt: SceneRuntime, anchor: LightAnchor | null, seek: boolean): boolean {
+  const io = settings();
+  const program = useShow.getState().program;
+  if (rt.key !== program.runtime?.key || program.standby) return false;
+  if (!anchor || !io || !supportsTimecode(io) || !pageFollowsClock(io.stagelight, anchor.page) || !anchor.page || !anchor.entry) {
+    if (seek) detach(-2);
+    return false;
+  }
+  if (active && (active.key !== rt.key || active.anchor.page !== anchor.page || (!seek && active.anchor.entry === anchor.entry))) detach(seek ? -2 : -1);
+  const paused = rt.clock.pausedAt !== null;
+  active = { anchor, key: rt.key, link: linkKey(), sent: now(), paused, seek };
+  transmit(io, anchor, seek ? sceneNow(rt) : anchor.at, paused ? 0 : 1, seek);
+  log("out", "StageLight timecode · " + anchor.page + " / " + anchor.entry + (seek ? " (seek)" : ""));
+  return true;
+}
+
+/** A worker-backed operator tick notices a hold/resume immediately. Heartbeats also heal lost UDP. */
+export function pollStageLightClock(wall: number) {
+  if (!active) return;
+  const { runtime: rt, standby } = useShow.getState().program;
+  const io = settings();
+  if (!io || !rt || standby || active.key !== rt.key || active.link !== linkKey() || !supportsTimecode(io) || !pageFollowsClock(io.stagelight, active.anchor.page)) {
+    detach();
+    return;
+  }
+  const paused = rt.clock.pausedAt !== null;
+  if (paused === active.paused && wall - active.sent < 250) return;
+  active.sent = wall;
+  active.paused = paused;
+  transmit(io, active.anchor, sceneNow(rt, wall), paused ? 0 : 1, active.seek);
+  if (!paused) active.seek = false;
+}
+
 /** Send a command to StageLight. Returns what went out. */
 export async function sendStageLight(m: StageLightMessage): Promise<string> {
   const io = settings();
   if (!io?.stagelight?.enabled) throw new Error("StageLight link is off (Settings → StageLight)");
   const { address, args } = stageLightOsc(m);
+  // A direct GO, back, stop or release takes precedence over heartbeats.
+  if (active && lightAnchorAfter(active.anchor, m, 0) !== active.anchor) detach();
   await oscSend(io, address, args);
   return `${formatOsc(address, args)} → ${io.stagelight.host}:${io.stagelight.port}`;
 }
@@ -270,5 +354,6 @@ export function startStageLight(logger: Log): () => void {
   return () => {
     unsub();
     clearInterval(timer);
+    detach();
   };
 }

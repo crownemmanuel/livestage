@@ -685,7 +685,15 @@ export type CueAction =
       fadeOthers?: AudioFadeOut | null;
       /** Surround speakers it plays on (absent/empty = the main output). See SpeakerId. */
       speakers?: SpeakerId[];
+      /** Moves to other speakers as it plays (a crowd that walks from back right to back left), timed from its start. See SoundPan. */
+      pans?: SoundPan[];
     }
+  /**
+   * Move a sound that is playing to other speakers, gliding over `fade` seconds (the crowd arrives: from the
+   * back speakers into the main output). It carries on where it is, at its level; nothing restarts. A sound
+   * that is not playing is left alone.
+   */
+  | { type: "sound.move"; assetId: string | null; speakers: SpeakerId[]; fade: number; delay: number }
   /**
    * Fade audio out at this moment: cue sounds and video sound named by mixer key (`sound:<assetId>`,
    * a component id), or "all". Where a music bed stops (the Build timeline drags it).
@@ -734,8 +742,8 @@ export interface Cue {
   /** Absent = on GO. */
   fire?: CueFire;
   /**
-   * GO cues: planned seconds from the cue before to this GO, for the Build timeline (it draws the
-   * wait this long and scrubs with it). Informational: GO still fires when pressed. Absent = guessed.
+   * GO cues: planned seconds from the cue before to this GO, for Build and music recall.
+   * Overrides rehearsal timing. GO still fires only when pressed.
    */
   hold?: number;
 }
@@ -784,6 +792,8 @@ export interface Scene {
    * included. Off (default): that music carries on into this scene.
    */
   stopCarriedSounds?: boolean;
+  /** Opt in to music recall on a jump into or within this scene. The show master can disable it. */
+  chaseMusic?: boolean;
   thumbnail: string | null;
   look?: LookSettings;
   /** Subtle hand-held drift of the virtual camera (and 2.5D parallax on plates). */
@@ -849,9 +859,9 @@ export interface Project {
    */
   mix?: Record<string, number>;
   /**
-   * Chase music on jumps (absent = on): when the operator fires a cue out of order or takes a scene out of
+   * Master for scenes with chaseMusic enabled (absent = on): when the operator fires a cue out of order or takes a scene out of
    * running order, the music that would be playing there had the show run in sequence starts at the second
-   * it would have reached, with a short fade-in (core/music.ts).
+   * it would have reached, with a short fade-in (core/musicPlan.ts).
    */
   chaseMusic?: boolean;
   /**
@@ -1154,8 +1164,12 @@ export interface SoundEvent {
   levels?: SoundLevel[];
   /** Other audio this sound fades out as it starts (see the sound action). */
   fadeOthers?: AudioFadeOut;
+  /** Pending fade inherited across a carry or speaker move. Scene milliseconds, duration in seconds. */
+  scheduledStop?: { from: number; seconds: number };
   /** Surround speakers it plays on (see the sound action); absent = the main output. */
   speakers?: SpeakerId[];
+  /** Moves to other speakers as it plays, timed from `at` (its file's start). See SoundPan. */
+  pans?: SoundPan[];
   /**
    * Started part-way through by the music chase or carried in from an earlier scene: it starts where the clock
    * says it is (however late) with a short fade-in, instead of from the top. `at` is when its file began, so it
@@ -1167,8 +1181,9 @@ export interface SoundEvent {
    * again but carries that sound on (`from`, the event it continues) at the same place in the file, gliding over
    * `fade` seconds from the level it was at to this event's volume and levels. `at` here is still when the file
    * began (as in `from`); `glide.at` is when the action fired (same clock). See core/music.ts glideSound.
+   * `move`: only its speakers change (the sound.move action, core/music.ts moveSound); its level is left as it is.
    */
-  glide?: { from: string; at: number; fade: number };
+  glide?: { from: string; at: number; fade: number; move?: boolean };
 }
 
 /**
@@ -1178,6 +1193,16 @@ export interface SoundEvent {
 export interface SoundLevel {
   at: number;
   level: number;
+  fade?: number;
+}
+
+/**
+ * A sound moving to other speakers as it plays: `at` seconds after it starts it crossfades over `fade` seconds
+ * from where it is to `speakers` (empty = the main output) and stays there until the next move.
+ */
+export interface SoundPan {
+  at: number;
+  speakers: SpeakerId[];
   fade?: number;
 }
 
@@ -1252,6 +1277,8 @@ export interface SceneRuntime {
   firedAt?: Record<string, number>;
   /** Wall ms of the last seek that rebuilt this run's state (seekScene): audio hosts resync their sounds to it. */
   rebuiltAt?: number;
+  /** This rebuild explicitly retained the playing nodes at their current offset. */
+  preserveAudio?: boolean;
   /** Video actors: the clips scheduled so far (scene time ms). */
   clipActors: Record<string, ClipActorRuntime>;
   /** One-shot effect events (shake, projectile): scene time they fired. */
@@ -1262,6 +1289,12 @@ export interface SceneRuntime {
   speed?: Record<string, SpeedRamp>;
   /** One-shot sounds (scene time). */
   sounds?: SoundEvent[];
+  /** Sound seed for reconstructing the run, including rebased audio kept on a cue rewind. */
+  initialSounds?: SoundEvent[];
+  /** A subsequent scrub must not restore dialogue or sounds omitted on a cue jump. */
+  audioJump?: { cueId: string; beds: boolean };
+  /** A jump or scrub makes the rest of this run unsuitable for learning GO times, including after reload. */
+  jumped?: boolean;
   framing?: { from: Framing; to: Framing; at: number; dur: number };
   /** Hold-to-move layers (by the id of the layer the keys move): where each was at `at` and how fast it goes since. */
   drives?: Record<string, DriveRuntime>;

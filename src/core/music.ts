@@ -1,21 +1,6 @@
-// Music over time, worked out from the cues alone (pure: no audio, no store).
-//
-// - soundLives: of a run's sound events, which are still sounding at a moment and when each fades out. The audio
-//   host uses it to bring music back after a restart; the reducer to keep the live ones when it trims the list.
-// - nominalMusic: the music that would be playing at a scene (and cue) had the show run in sequence from the top,
-//   and how far into each file. The music chase uses it when the operator jumps; nothing per song is stored.
-//
-// Cue times on the nominal timeline: a time cue at its `at`, a follow cue `after` seconds after the cue before it,
-// a video cue when its marker is reached on the media that carries it, a GO cue when it last fired in a run of the
-// scene in sequence (Project.cueTimings), or as soon as the cue before it fired when it never has. Actions add their
-// delay. A scene ends at its first takeScene action (or when the next scene was last taken, or after its last
-// action) and the next scene in the running order follows: music marked keep playing carries on into it (unless it
-// stops carried sounds), the rest fades out, as on the wall.
-
+// Cue sound lifetimes and envelopes, shared by the runtime, the audio host and the jump planner.
 import { sceneNow } from "./clock";
-import { initialSegments, scheduleClip } from "./clipActor";
-import { cueMarkers } from "./markers";
-import type { Cue, CueAction, Project, Scene, SceneRuntime, SoundEvent, SoundLevel, SpeakerId } from "./types";
+import type { CueAction, SceneRuntime, SoundEvent, SoundLevel, SoundPan, SpeakerId } from "./types";
 
 /** Mixer key of a cue sound (see ProgramState.mix). */
 export const soundKey = (assetId: string) => `sound:${assetId}`;
@@ -38,9 +23,6 @@ let knownLength: (assetId: string) => number | undefined = () => undefined;
 export function setSoundLengths(fn: (assetId: string) => number | undefined) {
   knownLength = fn;
 }
-/** How the wall fades out sounds left behind by a TAKE (engine/audio.ts stopSoundsOfOtherRuns). */
-const LEFT_BEHIND_FADE = 0.8;
-const CARRIED_STOP_FADE = 3;
 
 export interface SoundLife {
   ev: SoundEvent;
@@ -69,6 +51,7 @@ export function soundLives(events: SoundEvent[], duration?: (assetId: string) =>
         fadeSecs = secs;
       }
     };
+    if (ev.scheduledStop) kill(ev.scheduledStop.from, ev.scheduledStop.seconds);
     for (const k of events.slice(i + 1)) {
       if (k.assetId === ev.assetId) kill(firedAt(k), k.glide ? GLIDE_HANDOVER : REPLACE_FADE);
       else if (k.fadeOthers && (k.fadeOthers.which === "all" || k.fadeOthers.which.includes(soundKey(ev.assetId)))) {
@@ -124,6 +107,75 @@ export function scheduleLevels(param: AudioParam, levels: SoundLevel[] | undefin
   }
 }
 
+/** One key per set of speakers ("" = the main output), so a move can tell where it is going from where it is. */
+export const speakerSetKey = (speakers: SpeakerId[] | undefined) => [...new Set(speakers ?? [])].sort().join(",");
+/** The speakers of a speakerSetKey (empty = the main output). */
+export const speakersOfKey = (key: string) => (key ? (key.split(",") as SpeakerId[]) : []);
+
+/** Every set of speakers a sound plays on at some point: where it starts, then each move. */
+export function panKeys(speakers: SpeakerId[] | undefined, pans: SoundPan[] | undefined): string[] {
+  return [...new Set([speakerSetKey(speakers), ...(pans ?? []).map((p) => speakerSetKey(p.speakers))])];
+}
+
+/**
+ * How much of a sound goes to each set of speakers `since` seconds after it started (shares adding up to 1): it
+ * starts all on `speakers`; a move crossfades from wherever it is then to the move's speakers over its fade.
+ */
+export function panMix(speakers: SpeakerId[] | undefined, pans: SoundPan[] | undefined, since: number): Map<string, number> {
+  let w = new Map<string, number>([[speakerSetKey(speakers), 1]]);
+  for (const p of [...(pans ?? [])].sort((a, b) => a.at - b.at)) {
+    if (since <= p.at) break;
+    const fade = Math.max(0, p.fade ?? 0);
+    const x = fade > 0 && since < p.at + fade ? (since - p.at) / fade : 1;
+    const to = speakerSetKey(p.speakers);
+    const next = new Map<string, number>();
+    for (const [k, v] of w) next.set(k, v * (1 - x));
+    next.set(to, (next.get(to) ?? 0) + x);
+    w = next;
+  }
+  return w;
+}
+
+/**
+ * Glide one gain per set of speakers through a sound's moves (equal power: the gain is the square root of the
+ * share, so a crossfade keeps its loudness). `since` seconds after it started is now, at context time `ctxNow`.
+ */
+export function schedulePans(params: Map<string, AudioParam>, speakers: SpeakerId[] | undefined, pans: SoundPan[] | undefined, since: number, ctxNow: number) {
+  const at = (t: number, ramp: boolean) => {
+    const w = panMix(speakers, pans, t);
+    for (const [k, param] of params) {
+      const v = Math.sqrt(w.get(k) ?? 0);
+      if (ramp) param.linearRampToValueAtTime(v, ctxNow + (t - since));
+      else param.setValueAtTime(v, ctxNow + (t - since));
+    }
+  };
+  for (const param of params.values()) param.cancelScheduledValues(ctxNow);
+  at(since, false);
+  for (const p of [...(pans ?? [])].sort((a, b) => a.at - b.at)) {
+    const fade = Math.max(0, p.fade ?? 0);
+    const end = p.at + fade;
+    if (end <= since) continue;
+    const from = Math.max(since, p.at);
+    // Hold until the move starts, then crossfade in short straight pieces along the equal-power curve.
+    if (from > since) at(from, false);
+    const steps = fade > 0 ? Math.max(2, Math.ceil(((end - from) / fade) * 16)) : 1;
+    for (let i = 1; i <= steps; i++) at(from + ((end - from) * i) / steps, true);
+  }
+}
+
+/**
+ * Move the playing sound `from` to other speakers from time t (ms), gliding over `fade` seconds: the same place,
+ * level and level changes; its later automatic moves give way to this one. See the sound.move action.
+ */
+export function moveSound(from: SoundEvent, speakers: SpeakerId[], t: number, fade: number, id: string): SoundEvent {
+  const since = (t - from.at) / 1000;
+  const pans: SoundPan[] = [...(from.pans ?? []).filter((p) => p.at < since), { at: since, speakers: [...speakers], fade: Math.max(0, fade) }];
+  const ev: SoundEvent = { ...from, id, pans, glide: { from: from.id, at: t, fade: Math.max(0.05, fade), move: true } };
+  delete ev.chase;
+  delete ev.fadeOthers;
+  return ev;
+}
+
 /** Share of its volume a sound is at `since` s after it started: its level changes and a fade-in under way. */
 export function shareAt(ev: SoundEvent, since: number): number {
   const fi = ev.fadeIn ?? 0;
@@ -136,7 +188,7 @@ export function shareAt(ev: SoundEvent, since: number): number {
  */
 export function playingToCarryOn(events: SoundEvent[], assetId: string, t: number, carriedOnly = true, duration: (assetId: string) => number | undefined = knownLength): SoundEvent | null {
   let found: SoundEvent | null = null;
-  for (const l of soundLives(events, duration)) if (l.ev.assetId === assetId && (!carriedOnly || l.ev.chase || l.ev.glide) && lifePlaying(l, t)) found = l.ev;
+  for (const l of soundLives(events, duration)) if (l.ev.assetId === assetId && (!carriedOnly || l.ev.chase || l.ev.glide) && lifePlaying(l, t)) found = withPendingStop(l);
   return found;
 }
 
@@ -161,11 +213,15 @@ export function glideSound(from: SoundEvent, to: SoundEvent, t: number, fade: nu
     ...(to.levels ?? []).filter((p) => p.at >= toSince + fade).map((p) => ({ ...p, at: p.at + shift })),
   ];
   const ev: SoundEvent = { id, assetId: from.assetId, at: from.at, volume, keepPlaying: !!to.keepPlaying, levels, glide: { from: from.id, at: t, fade } };
+  if (from.scheduledStop) ev.scheduledStop = from.scheduledStop;
   if (from.loop) ev.loop = true;
   if (from.trimStart) ev.trimStart = from.trimStart;
   const fadeOut = to.fadeOut ?? from.fadeOut;
   if (fadeOut) ev.fadeOut = fadeOut;
   if (from.speakers?.length) ev.speakers = from.speakers;
+  // Its moves so far go on; moves of the action that carries it on follow, timed from that action.
+  const pans = [...(from.pans ?? []).filter((p) => p.at < since), ...(to.pans ?? []).filter((p) => p.at >= toSince).map((p) => ({ ...p, at: p.at + shift }))];
+  if (pans.length) ev.pans = pans;
   if (to.fadeOthers) ev.fadeOthers = to.fadeOthers;
   return ev;
 }
@@ -190,231 +246,50 @@ export function carriedSounds(rt: SceneRuntime, startedAt: number, wall: number)
   const t = sceneNow(rt, wall);
   // The file keeps playing between the TAKE and the new run's scene time 0.
   const shift = t + (startedAt - wall);
-  return soundLives(rt.sounds ?? [])
-    .filter((l) => l.ev.keepPlaying && l.ev.at <= t && l.fadeFrom === null)
-    .map(({ ev }) => carryInto(ev, shift));
+  return soundLives(rt.sounds ?? [], knownLength)
+    .filter((l) => l.ev.keepPlaying && lifePlaying(l, t))
+    .map((life) => carryInto(life, shift));
 }
 
-/** A sound event of a run going off, as an event of the next run (its clock `shift` ms later): fades done are left behind. */
-function carryInto(ev: SoundEvent, shift: number): SoundEvent {
-  const { fadeOthers: _f, glide: _g, ...rest } = ev;
-  return { ...rest, at: ev.at - shift, chase: true };
+/** Keep a scheduled external fade on this file only. The file's own tail is already in fadeOut. */
+function withPendingStop({ ev, fadeFrom, fadeSecs, endsAt }: SoundLife): SoundEvent {
+  if (fadeFrom === null || (endsAt !== null && ev.fadeOut && fadeFrom === Math.max(ev.at, endsAt - ev.fadeOut * 1000))) return ev;
+  return { ...ev, scheduledStop: { from: fadeFrom, seconds: fadeSecs } };
 }
 
-/** Within this many seconds of where the chase would put it, a sound already playing carries on where it is. */
-const CHASE_KEEP = 2.5;
-
-/**
- * A TAKE out of running order: of the chase's sounds (`chase`, new run's clock), the ones already playing on the wall
- * at about the place the chase wants carry on there, gliding to the chase's level, instead of fading out and
- * starting again. Returns the new run's sound list (the copies carried on, then the chase).
- */
-export function chaseOverPlaying(rt: SceneRuntime, startedAt: number, wall: number, chase: SoundEvent[]): SoundEvent[] {
-  if (!chase.length) return chase;
-  const t = sceneNow(rt, wall);
-  const shift = t + (startedAt - wall);
-  const carried: SoundEvent[] = [];
-  const out = chase.map((c) => {
-    if (!c.assetId) return c;
-    const prev = playingToCarryOn(rt.sounds ?? [], c.assetId, t, false);
-    if (!prev) return c;
-    const d = knownLength(c.assetId);
-    // Where each is when the new run starts (its scene time 0; the old run's `shift`).
-    const have = filePos(prev, shift, d);
-    const want = filePos(c, 0, d);
-    if (Math.abs(have - want) > CHASE_KEEP) return c;
-    const from = carryInto(prev, shift);
-    carried.push(from);
-    return { ...glideSound(from, c, 0, GLIDE_FADE, c.id), chase: true };
-  });
-  return [...carried, ...out];
+/** Rebase without bringing along an instruction to stop unrelated audio in the next scene. */
+export function carryInto(life: SoundLife, shift: number, chase = true): SoundEvent {
+  const { fadeOthers: _f, glide: _g, scheduledStop, ...rest } = withPendingStop(life);
+  const stop = scheduledStop && { ...scheduledStop, from: scheduledStop.from - shift };
+  return { ...rest, at: rest.at - shift, chase, ...(stop && { scheduledStop: stop }) };
 }
 
-// ---------------------------------------------------------------- nominal timeline
-
-/** Learned seconds after TAKE for a scene's cue (or "@end"). */
-type Timings = Record<string, number> | undefined;
-
-interface SceneTimeline {
-  /** Scene seconds each cue fires at. */
-  cueAt: number[];
-  /** Scene seconds the next scene takes over. */
-  end: number;
+export type SoundAction = Extract<CueAction, { type: "sound" | "sound.move" | "audio.fade" }>;
+export function isSoundAction(a: CueAction): a is SoundAction {
+  return a.type === "sound" || a.type === "sound.move" || a.type === "audio.fade";
 }
 
-const actionAt = (cueAt: number, a: CueAction) => cueAt + Math.max(0, a.delay ?? 0);
-
-/** When media carrying markers starts, from the actions that start it (initially visible / first background: 0). */
-function mediaStart(scene: Scene, cues: Cue[], cueAt: number[], compId: string, clipId: string | null): number | null {
-  const c = scene.components.find((x) => x.id === compId);
-  if (!c) return null;
-  const acts = cues.flatMap((cue, i) => cue.actions.map((a) => ({ a, t: actionAt(cueAt[i], a) }))).sort((x, y) => x.t - y.t);
-  if (c.kind === "clipActor") {
-    // Clips wait for the actor's next cut point: play the actor's clip actions through its own scheduler.
-    let rt = initialSegments(c);
-    for (const { a, t } of acts) if (a.type === "clip" && a.actorId === c.id) rt = scheduleClip(c, rt, a.clipId, t * 1000);
-    const seg = rt.segments.find((g) => g.clipId === clipId);
-    return seg ? seg.at / 1000 : null;
+/** Use the same stop, trim, carry, move and level rules for playback and nominal time. */
+export function soundAction(sounds: SoundEvent[], cmd: SoundAction, t: number, id: string, duration = knownLength): SoundEvent | null {
+  if (cmd.type === "audio.fade") {
+    if (cmd.which !== "all" && !cmd.which.length) return null;
+    return { id, assetId: "", at: t, volume: 0, fadeOthers: { which: cmd.which, fade: Math.max(0, cmd.fade) } };
   }
-  if (c.kind === "video" && c.initiallyVisible) return 0;
-  if (c.kind === "background") {
-    const first = scene.components.find((x) => x.kind === "background" && x.initiallyVisible) ?? scene.components.find((x) => x.kind === "background");
-    if (first?.id === c.id) return 0;
+  if (cmd.type === "sound.move") {
+    const prev = cmd.assetId && playingToCarryOn(sounds, cmd.assetId, t, false, duration);
+    return prev ? moveSound(prev, cmd.speakers ?? [], t, cmd.fade, id) : null;
   }
-  const start = acts.find(({ a }) => (a.type === "layer" && a.layerId === compId && a.op !== "hide") || (a.type === "background" && a.backgroundId === compId));
-  return start ? start.t : null;
-}
-
-/** Media seconds → scene seconds after the media started. */
-function markerDelay(scene: Scene, compId: string, at: number): number {
-  const c = scene.components.find((x) => x.id === compId);
-  if (c && (c.kind === "video" || c.kind === "background") && "media" in c) {
-    const rate = c.media.playbackRate > 0 ? c.media.playbackRate : 1;
-    return Math.max(0, at - (c.media.startTime ?? 0)) / rate;
-  }
-  return Math.max(0, at);
-}
-
-/** Nominal cue times and end of one scene. */
-export function sceneTimeline(scene: Scene, timings: Timings): SceneTimeline {
-  const cues = scene.cues;
-  const cueAt: number[] = [];
-  cues.forEach((cue, i) => {
-    const prev = i > 0 ? cueAt[i - 1] : 0;
-    const f = cue.fire;
-    const learned = timings?.[cue.id];
-    let at: number | undefined;
-    if (f?.mode === "time") at = f.at;
-    else if (f?.mode === "follow") at = prev + Math.max(0, f.after);
-    else if (f?.mode === "video") {
-      for (const { host, marker } of cueMarkers(scene, cue.id)) {
-        const start = mediaStart(scene, cues.slice(0, i), cueAt, host.compId, host.clipId);
-        if (start === null) continue;
-        const t = start + markerDelay(scene, host.compId, marker.at);
-        at = at === undefined ? t : Math.min(at, t);
-      }
-      // A run in sequence knows best (clips can wait for a cut point the scheduler cannot see coming).
-      if (learned !== undefined) at = learned;
-    } else at = learned;
-    cueAt.push(at ?? prev);
-  });
-  let end: number | null = null;
-  let last = 0;
-  cues.forEach((cue, i) => {
-    for (const a of cue.actions) {
-      const t = actionAt(cueAt[i], a);
-      if (a.type === "takeScene") end = end === null ? t : Math.min(end, t);
-      else last = Math.max(last, t);
-    }
-    last = Math.max(last, cueAt[i]);
-  });
-  return { cueAt, end: end ?? timings?.["@end"] ?? last };
-}
-
-export interface NominalSound {
-  assetId: string;
-  /** Seconds into the file at that point. */
-  offset: number;
-  volume: number;
-  loop: boolean;
-  keepPlaying: boolean;
-  /** Fades out over this many seconds before its file ends (see the sound action). */
-  fadeOut?: number;
-  /** Where a loop goes back to (see the sound action's trimStart). */
-  trimStart?: number;
-  /** Its level changes, timed from when it started (see the sound action). */
-  levels?: SoundLevel[];
-  /** Seconds since it started at that point. */
-  since?: number;
-  /** Surround speakers it plays on (see the sound action). */
-  speakers?: SpeakerId[];
-  /** The scene and cue whose sound action started it. */
-  sceneId: string;
-  cueId: string;
-}
-
-export interface NominalMusic {
-  /** Seconds from the top of the show (running order) to that point. */
-  showTime: number;
-  /** Seconds into the scene of that point. */
-  sceneTime: number;
-  sounds: NominalSound[];
-}
-
-type TimedEvent = SoundEvent & { sceneId: string; cueId: string };
-
-/** Of the nominal timeline, the sound of `ev`'s file playing as it fires that came from an earlier scene. */
-function carriedFromEarlier(sorted: TimedEvent[], ev: TimedEvent, sceneId: string, duration: (assetId: string) => number | undefined): TimedEvent | null {
-  let found: TimedEvent | null = null;
-  for (const l of soundLives(sorted, duration)) {
-    const e = l.ev as TimedEvent;
-    if (e.assetId === ev.assetId && (e.sceneId !== sceneId || e.glide) && lifePlaying(l, ev.at)) found = e;
-  }
-  return found;
-}
-
-/**
- * The cue sounds that would be playing just before cue `cueIndex` of `sceneId` fires (null: as the scene is taken),
- * had the show run in sequence from the first scene, and how far into each file. Sounds fading out at that moment
- * are left out; so are sounds past the end of their file when its length is known.
- */
-export function nominalMusic(project: Pick<Project, "scenes" | "cueTimings">, sceneId: string, cueIndex: number | null, duration: (assetId: string) => number | undefined): NominalMusic | null {
-  const scenes = project.scenes;
-  if (!scenes.some((s) => s.id === sceneId)) return null;
-  const events: TimedEvent[] = [];
-  const byTime = () => events.slice().sort((a, b) => firedAt(a) - firedAt(b));
-  let T = 0;
-  let n = 0;
-  for (let i = 0; i < scenes.length; i++) {
-    const scene = scenes[i];
-    const isTarget = scene.id === sceneId;
-    // A skipped scene is not part of the run (unless it is the one asked about).
-    if (scene.skip && !isTarget) continue;
-    const tl = sceneTimeline(scene, project.cueTimings?.[scene.id]);
-    const cut = isTarget ? (cueIndex === null ? 0 : (tl.cueAt[Math.max(0, Math.min(cueIndex, tl.cueAt.length - 1))] ?? 0)) : tl.end;
-    scene.cues.forEach((cue, ci) => {
-      if (isTarget && (cueIndex === null || ci >= cueIndex)) return;
-      for (const a of cue.actions) {
-        if (a.type !== "sound" || !a.assetId) continue;
-        const t = actionAt(tl.cueAt[ci], a);
-        if (t > cut) continue;
-        const ev: TimedEvent = { id: `n${n++}`, assetId: a.assetId, at: (T + t) * 1000, volume: a.volume, keepPlaying: !!a.keepPlaying, sceneId: scene.id, cueId: cue.id };
-        if (a.loop) ev.loop = true;
-        if (a.trimStart && a.trimStart > 0) ev.trimStart = a.trimStart;
-        if (a.fadeOut && a.fadeOut > 0) ev.fadeOut = a.fadeOut;
-        if (a.levels?.length) ev.levels = a.levels;
-        if (a.fadeOthers && (a.fadeOthers.which === "all" || a.fadeOthers.which.length)) ev.fadeOthers = a.fadeOthers;
-        if (a.speakers?.length) ev.speakers = a.speakers;
-        // The file still playing from an earlier scene carries on and glides to this level (as on the wall).
-        const prev = carriedFromEarlier(byTime(), ev, scene.id, duration);
-        events.push(prev ? { ...glideSound(prev, ev, ev.at, a.fadeIn && a.fadeIn > 0 ? a.fadeIn : GLIDE_FADE, ev.id), sceneId: scene.id, cueId: cue.id } : ev);
-      }
-    });
-    if (isTarget) {
-      const at = (T + cut) * 1000;
-      const sorted = byTime();
-      const sounds = soundLives(sorted, duration)
-        .filter((l) => lifePlaying(l, at))
-        .map((l) => {
-          const e = l.ev as TimedEvent;
-          return { assetId: e.assetId, offset: filePos(e, at, duration(e.assetId)), volume: e.volume, loop: !!e.loop, keepPlaying: !!e.keepPlaying, fadeOut: e.fadeOut, trimStart: e.trimStart, levels: e.levels, speakers: e.speakers, since: (at - e.at) / 1000, sceneId: e.sceneId, cueId: e.cueId };
-        });
-      return { showTime: T + cut, sceneTime: cut, sounds };
-    }
-    // The next scene takes the wall: what keeps playing carries on, the rest fades out.
-    const Te = T + tl.end;
-    const next = scenes.slice(i + 1).find((s) => !s.skip || s.id === sceneId);
-    if (next) {
-      const at = Te * 1000;
-      const sorted = byTime();
-      const playing = soundLives(sorted, duration).filter((l) => lifePlaying(l, at));
-      const left = playing.filter((l) => !l.ev.keepPlaying).map((l) => soundKey(l.ev.assetId));
-      const stopped = next.stopCarriedSounds ? playing.filter((l) => l.ev.keepPlaying).map((l) => soundKey(l.ev.assetId)) : [];
-      const stop = (which: string[], fade: number) => events.push({ id: `n${n++}`, assetId: "", at, volume: 0, fadeOthers: { which, fade }, sceneId: scene.id, cueId: "" });
-      if (left.length) stop(left, LEFT_BEHIND_FADE);
-      if (stopped.length) stop(stopped, CARRIED_STOP_FADE);
-    }
-    T = Te;
-  }
-  return null;
+  if (!cmd.assetId) return null;
+  const ev: SoundEvent = { id, assetId: cmd.assetId, at: t, volume: cmd.volume, keepPlaying: !!cmd.keepPlaying };
+  if (cmd.loop) ev.loop = true;
+  if (cmd.fadeIn && cmd.fadeIn > 0) ev.fadeIn = cmd.fadeIn;
+  if (cmd.trimStart && cmd.trimStart > 0) ev.trimStart = cmd.trimStart;
+  if (cmd.fadeOut && cmd.fadeOut > 0) ev.fadeOut = cmd.fadeOut;
+  if (cmd.levels?.length) ev.levels = cmd.levels;
+  if (cmd.fadeOthers && (cmd.fadeOthers.which === "all" || cmd.fadeOthers.which.length)) ev.fadeOthers = cmd.fadeOthers;
+  if (cmd.speakers?.length) ev.speakers = cmd.speakers;
+  if (cmd.pans?.length) ev.pans = cmd.pans;
+  // The file is already playing, carried in from an earlier scene: it carries on and glides to this level.
+  const prev = playingToCarryOn(sounds, cmd.assetId, t, true, duration);
+  return prev ? glideSound(prev, ev, t, cmd.fadeIn && cmd.fadeIn > 0 ? cmd.fadeIn : GLIDE_FADE, ev.id) : ev;
 }

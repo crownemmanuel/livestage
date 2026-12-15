@@ -23,7 +23,7 @@ import type { Asset, AssetType, Cue, CueAction, CueActionType, IoMessage, MediaM
 import { markerHosts, setHostMarkers, type MarkerHost } from "@/core/markers";
 import { normalizeStageLight, resolveWithCatalog, STAGELIGHT_OPS } from "@/core/stageLight";
 import { setWallVideo, useWallVideo } from "@/engine/wallVideoLink";
-import { pingStageLight, requestStageLightCatalog, stageLightAnswer, stageLightCatalog, stageLightReach, stageLightWire, useStageLight } from "@/engine/stageLight";
+import { pingStageLight, requestStageLightCatalog, stageLightAnswer, stageLightCatalog, stageLightReach, stageLightWire, timecodeStatus, useStageLight } from "@/engine/stageLight";
 import { contextScene, describeMessage, injectIncoming, sendMessage, soundWire, useIo, type IncomingMessage } from "@/engine/io";
 import { meterLevel, requestMeters, useMeters } from "@/engine/meters";
 import { requestSoundCatalog, soundAppReach, soundCatalog, useSoundApp } from "@/engine/soundApp";
@@ -121,7 +121,7 @@ function editScene(sceneId: string, fn: (s: Scene, p: Project) => void) {
 
 const brief = (s: Scene | null | undefined) => (s ? { id: s.id, code: sceneCodes(P().project).get(s.id) ?? String(s.number), name: s.name } : null);
 const round = (n: number, d = 2) => Math.round(n * 10 ** d) / 10 ** d;
-const cueBrief = (c: Cue | undefined, i: number) => (c ? { index: i, id: c.id, name: c.name, notes: c.notes || undefined, fire: c.fire ?? { mode: "go" }, actions: c.actions.length } : null);
+const cueBrief = (c: Cue | undefined, i: number) => (c ? { index: i, id: c.id, name: c.name, notes: c.notes || undefined, fire: c.fire ?? { mode: "go" }, hold: c.hold, actions: c.actions.length } : null);
 /** The cue the operator picked for TAKE to start this scene from (Show mode), or null: from the top. */
 function previewTakeFrom(scene: Scene) {
   const i = ops.takeFromIndex(scene.id);
@@ -171,6 +171,7 @@ function stageLightStatus() {
     mirror: !!link?.mirror,
     hasCode: !!link?.code,
     reach: stageLightReach(),
+    timecode: timecodeStatus(),
     note: link?.enabled && !P().project.io?.osc.enabled ? 'OSC listen is off, so StageLight\'s replies are not seen (reach stays "sent"). Switch it on with patch project/io/osc/enabled = true.' : undefined,
     pingError: s.pingError ?? undefined,
     hello: s.hello ? { version: s.hello.version, outputArmed: s.hello.armed, runningPage: s.hello.page, runningCue: s.hello.cue, from: s.hello.from, secondsAgo: ago(s.hello.at) } : null,
@@ -212,12 +213,14 @@ function normalizeCue(c: Args, base?: Cue): Cue {
   const cue: any = base ? deepMerge(structuredClone(base) as any, c) : { ...makeCue("Cue"), notes: "", ...structuredClone(c) };
   // Check the actions given; a cue's other actions stay as they are (a half-filled one must not block renaming it).
   if (!base || c.actions !== undefined) cue.actions = ((cue.actions ?? []) as unknown[]).map(normalizeAction);
+  if (cue.hold === null) delete cue.hold;
+  if (cue.hold !== undefined && (!Number.isFinite(cue.hold) || cue.hold < 0)) throw new Error("hold must be nonnegative seconds or null for automatic timing");
   cue.id ||= uid("cue");
   return cue as Cue;
 }
 
 function sceneSummary(s: Scene) {
-  return { ...brief(s), components: s.components.map((c) => ({ id: c.id, name: c.name, kind: c.kind })), cues: s.cues.map((c, i) => cueBrief(c, i)) };
+  return { ...brief(s), chaseMusic: !!s.chaseMusic, components: s.components.map((c) => ({ id: c.id, name: c.name, kind: c.kind })), cues: s.cues.map((c, i) => cueBrief(c, i)) };
 }
 
 function runtimeSummary(target: Target, rt: SceneRuntime) {
@@ -313,10 +316,10 @@ function schemaDoc(topic: string) {
   if (topic === "cueActions" || topic === "all") {
     out.cueActions = {
       note: "Examples are built for the selected scene, so ids are real where it has such components. Every action has delay (seconds after the cue fires).",
-      musicChase: "Show-wide project/chaseMusic (default true): firing a cue out of order (by hand, ahead of cues not run yet, or back) or taking a scene out of running order starts the music that would be playing there at the second it would have reached (0.5 s fade-in) and fades out what would not be. project/cueTimings (scene id → cue id or \"@end\" → seconds after TAKE) is learned from runs in sequence; music_at shows the result.",
+      musicChase: "Set scene.chaseMusic=true to recall music and ambience on manual jumps. The project/chaseMusic master defaults on and false disables every scene. GO hold in seconds overrides learned project/cueTimings, then the timeline estimates. No chase during an ordinary run. music_at reports the plan and both switches.",
       bridge: 'bridge: the LiveStage Bridge projector behind the set. op "image" puts assetId (an image or video asset, 16:9; a video plays once from the cue\'s moment and holds its last frame, or loops with loop: true) up, "black" fades it to black, "scene" goes back to the scene\'s own picture (project/scenes/<id>/bridgeImage); fade in seconds. Without one the bridge follows the scene: its bridgeImage once it is up, black under a transition video, through a fade to black, in blackout and standby (bridge_status).',
-      sound: 'sound: keepPlaying = carry on into the next scene (default: fades out on the next take), at the level it was at (volume, levels, mixer trim); a scene with stopCarriedSounds: true fades such carried sounds out when it is taken. A sound action for a file that is still playing, carried in from an earlier scene (or chased in), does not restart it: it carries on where it is and glides to the new volume and levels over its fadeIn, or 2 s without one (trimStart, loop and speakers stay as they were). loop = start again from the top until faded out (a music bed). fadeOthers = fade other audio out as it starts: {which: "all", fade: 3} (every other cue sound and every video\'s sound on the wall) or {which: ["sound:<assetId>", "<componentId>"], fade: seconds} (mixer keys); add delay: seconds to hold them before their fade starts; null leaves other audio alone. audio.fade = fade audio out at that moment without starting anything: {type: "audio.fade", which: ["sound:<assetId>"] | "all", fade: seconds} (where a music bed stops). fadeIn = seconds this sound fades in from silence. trimStart = seconds cut off the top of the file (it starts that far in; a loop goes back there; the Build timeline\'s left edge drags it, moving the start by as much so the rest stays in place). levels = [{at, level, fade}] level changes as it plays (at: seconds after it starts, level: share of its volume, 0.6 = 40% down, fade: seconds to glide), e.g. a duck under a live voice; they carry into the next scene with the sound. fadeOut = seconds it fades out over before its file ends (a fade that stops it earlier is an audio.fade or another sound\'s fadeOthers). A crossfade: {fadeIn: 2, fadeOthers: {which: [...], fade: 2, delay: 1}}. speakers = surround speakers it plays on instead of the main output: any of ["left", "right", "back1", "back2"] (absent = main output; left + right together = stereo, one alone = mono; which sound card each one is: the speakers command).',
-      fire: 'Cue.fire: {mode: "go"} (default) | {mode: "time", at: seconds after TAKE} | {mode: "follow", after: seconds after the previous cue} | {mode: "video"} (fired by a media marker whose cueId is this cue). A GO cue may carry hold: planned seconds after the cue before, for the Build timeline only.',
+      sound: 'sound: keepPlaying = carry on into the next scene (default: fades out on the next take), at the level it was at (volume, levels, mixer trim); a scene with stopCarriedSounds: true fades such carried sounds out when it is taken. A sound action for a file that is still playing, carried in from an earlier scene (or chased in), does not restart it: it carries on where it is and glides to the new volume and levels over its fadeIn, or 2 s without one (trimStart, loop and speakers stay as they were). loop = start again from the top until faded out (a music bed). fadeOthers = fade other audio out as it starts: {which: "all", fade: 3} (every other cue sound and every video\'s sound on the wall) or {which: ["sound:<assetId>", "<componentId>"], fade: seconds} (mixer keys); add delay: seconds to hold them before their fade starts; null leaves other audio alone. audio.fade = fade audio out at that moment without starting anything: {type: "audio.fade", which: ["sound:<assetId>"] | "all", fade: seconds} (where a music bed stops). fadeIn = seconds this sound fades in from silence. trimStart = seconds cut off the top of the file (it starts that far in; a loop goes back there; the Build timeline\'s left edge drags it, moving the start by as much so the rest stays in place). levels = [{at, level, fade}] level changes as it plays (at: seconds after it starts, level: share of its volume, 0.6 = 40% down, fade: seconds to glide), e.g. a duck under a live voice; they carry into the next scene with the sound. fadeOut = seconds it fades out over before its file ends (a fade that stops it earlier is an audio.fade or another sound\'s fadeOthers). A crossfade: {fadeIn: 2, fadeOthers: {which: [...], fade: 2, delay: 1}}. speakers = surround speakers it plays on instead of the main output: any of ["left", "right", "back1", "back2"] (absent = main output; left + right together = stereo, one alone = mono; which sound card each one is: the speakers command). pans = moves to other speakers as it plays, timed from its start: [{at, speakers, fade}] (at: seconds after it starts, speakers: where it goes, [] = main output, fade: seconds of crossfade; it stays there until the next move), e.g. a crowd from back2 to back1: speakers: ["back2"], pans: [{at: 8, speakers: ["back1"], fade: 10}]. sound.move = move a sound that is playing now (this scene\'s or carried in) to other speakers over fade seconds, at its level, without restarting it: {type: "sound.move", assetId, speakers: [] (main) | [...], fade} (the operator\'s GO that brings the crowd into the house).',
+      fire: 'Cue.fire: {mode: "go"} (default) | {mode: "time", at: seconds after TAKE} | {mode: "follow", after: seconds after the previous cue} | {mode: "video"} (fired by a media marker whose cueId is this cue). A GO cue may carry hold: planned seconds after the cue before, for the Build timeline and jumps. Set hold to null to restore automatic timing.',
       types: (Object.keys(ACTION_INFO) as MenuType[]).map((t) => {
         const preset = SEND_PRESETS[t];
         return preset
@@ -387,6 +390,7 @@ function schemaDoc(topic: string) {
       },
       stagelight: {
         note: "StageLight, the lighting desk (OSC to io.stagelight host:port; on with io.stagelight.enabled, set up with stagelight_link). Pages and cues are StageLight's: name (case-insensitive), ID or 1-based number. A cue that is a plain number goes as an OSC int, else as text. Named triggers are mapped inside StageLight, so prefer them for anything StageLight may renumber. fade null = StageLight's default. cue_add, cue_update, run_action, io_send, upsert and markers check these and accept op aliases (\"go/cue\" = goCue) and numbers for page / cue.",
+        timecode: "stagelight_link {timecodePages: [page IDs]} opts absolute goCue actions on those pages into Program hold, seek and resume. Empty array disables. Requires timecode-v1 in hello. Read stagelight_status.timecode.",
         ops: STAGELIGHT_OPS.map((o) => o.op),
         shapes: [
           { type: "stagelight", op: "go", page: "" },
@@ -972,7 +976,7 @@ export const handlers: Record<AgentCommand, Handler> = {
         if (typeof a.seconds !== "number" || !Number.isFinite(a.seconds)) throw new Error(`${op} needs seconds`);
         if (target === "program" && !transport.isHeld("program")) throw new Error('The live wall scrubs only while held: transport {target: "program", op: "hold"} first');
         const src = pick();
-        if (!src) throw new Error(a.source ? `No video "${a.source}" in this scene (see videos in transport status)` : "No video to scrub in this scene");
+        if (!src) throw new Error(a.source ? `No media "${a.source}" in this scene (see videos in transport status)` : "No media to scrub in this scene");
         transport.seekSource(target, src, op === "seek" ? a.seconds : src.pos + a.seconds);
         break;
       }
@@ -1162,7 +1166,10 @@ export const handlers: Record<AgentCommand, Handler> = {
     return {
       scene: brief(scene),
       cue: index === null ? null : { index: index + 1, id: scene.cues[index].id, name: scene.cues[index].name },
-      chase: chaseMusicOn(),
+      chase: chaseMusicOn(scene.id),
+      master: P().project.chaseMusic !== false,
+      sceneEnabled: !!scene.chaseMusic,
+      plan: scene.cues.map((c, i) => ({ id: c.id, name: c.name, seconds: m.starts[i], hold: c.hold })),
       sceneTime: round(m.sceneTime, 2),
       showTime: round(m.showTime, 2),
       sounds: m.sounds.map((x) => ({ assetId: x.assetId, name: name(x.assetId), offset: round(x.offset, 2), length: soundDuration(x.assetId) ?? null, loop: x.loop, keepPlaying: x.keepPlaying, from: { scene: brief(P().project.scenes.find((s) => s.id === x.sceneId)), cueId: x.cueId } })),
@@ -1414,6 +1421,7 @@ export const handlers: Record<AgentCommand, Handler> = {
   },
 
   async stagelight_link(a) {
+    if (a.timecodePages !== undefined && (!Array.isArray(a.timecodePages) || a.timecodePages.some((v: unknown) => typeof v !== "string" || !v.trim()))) throw new Error("timecodePages must be an array of page IDs");
     if (a.port !== undefined && !(Number.isInteger(a.port) && a.port > 0 && a.port < 65536)) throw new Error("port must be 1-65535");
     if (a.host !== undefined && !String(a.host).trim()) throw new Error("host must not be empty");
     if (a.code !== undefined && !/^(\d{4,12})?$/.test(String(a.code).trim())) throw new Error('code is 4-12 digits, or "" for none');
@@ -1429,6 +1437,7 @@ export const handlers: Record<AgentCommand, Handler> = {
       if (a.port !== undefined) l.port = a.port;
       if (typeof a.mirror === "boolean") l.mirror = a.mirror;
       if (a.code !== undefined) l.code = String(a.code).trim() || undefined;
+      if (a.timecodePages !== undefined) l.timecodePages = [...new Set<string>(a.timecodePages.map((v: string) => v.trim()))];
     });
     if (!P().project.io?.stagelight.enabled) return stageLightStatus();
     // Ping now and give StageLight a moment to say hello (it answers in milliseconds).
@@ -1578,6 +1587,7 @@ export const handlers: Record<AgentCommand, Handler> = {
     const s = sceneOf(a.scene);
     if (!isObj(a.patch)) throw new Error("patch must be an object");
     const patch = { ...a.patch };
+    if (patch.chaseMusic !== undefined && typeof patch.chaseMusic !== "boolean") throw new Error("chaseMusic must be a boolean");
     delete patch.id;
     editScene(s.id, (x) => deepMerge(x as any, patch));
     return sceneSummary(sceneOf(s.id));

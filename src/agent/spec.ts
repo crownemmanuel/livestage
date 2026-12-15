@@ -8,7 +8,7 @@
 // directly with type stripping. When a feature is added to the app, add or extend a command here
 // and its handler, then bump AGENT_SPEC_VERSION (see AGENTS.md).
 
-export const AGENT_SPEC_VERSION = 51;
+export const AGENT_SPEC_VERSION = 52;
 
 /** Default local port of the bridge between the MCP server and the operator window. */
 export const AGENT_PORT = 1431;
@@ -124,7 +124,7 @@ export const AGENT_COMMANDS = {
   stagelight_status: {
     readOnly: true,
     description:
-      "The StageLight lighting-desk link: on/off, address and port, mirror on/off, reach (answering / sent / error / off), StageLight's last hello (version, output armed or preview only, running page and cue), its last GO announcement and its last refusal, and the catalog's state and size. Sends nothing.",
+      "The StageLight lighting-desk link: on/off, address and port, mirror on/off, reach (answering / sent / error / off), StageLight's last hello (version, output armed or preview only, running page and cue), its last GO announcement and its last refusal, catalog state and size, and timecode (available, selected pages, active page, entry, seconds, paused, error). Sends nothing.",
     params: args({}),
   },
   stagelight_catalog: {
@@ -182,12 +182,13 @@ export const AGENT_COMMANDS = {
   take: {
     live: true,
     description:
-      "TAKE a scene LIVE onto the wall with its own transition, or the one given. Pending delayed actions of the old scene are cancelled. fromCue: start the scene at that cue instead of the top (recovery, or a rehearsal jump), as Show mode's TAKE does with a cue picked in the preview cue list: the scene comes up as it would look having played to that cue (every cue before it fired at its Build-timeline time, GO cues at their planned hold, their layers, backgrounds, clips and sounds in place; music from earlier scenes chased in), that cue fires as the scene comes up and GO points at the cue after it. The cues before it count as passed (their time, follow and marker cues never fire). Their lights / mics are not replayed one by one: only the state they leave goes out (the last StageLight goCue / stop, blackout, master, LED wall; the last StageMics scene and cue, and mic / voice-effect changes after it; a Hog list's last GO to a set cue or release), unless the cue taken from sets it itself; triggers, GO-next steps, raw OSC / MIDI / MSC, timers, announcements and blackout of skipped cues are not sent. Without fromCue it is a normal TAKE from the top (whatever cue the operator picked in the UI). The result's from says the cue and the scene time it came up at.",
+      "TAKE a scene LIVE onto the wall with its own transition, or the one given. Pending delayed actions of the old scene are cancelled. fromCue: start the scene at that cue instead of the top (recovery, or a rehearsal jump), as Show mode's TAKE does with a cue picked in the preview cue list: the scene comes up as it would look having played to that cue (every cue before it fired at its Build-timeline time, GO cues at their planned hold, their layers, backgrounds and clips in place; prior music and ambience recalled only with scene.chaseMusic and the project master on), that cue fires as the scene comes up and GO points at the cue after it. The cues before it count as passed (their time, follow and marker cues never fire). Their lights / mics are not replayed one by one: only the state they leave goes out (the last StageLight goCue / stop, blackout, master, LED wall; the last StageMics scene and cue, and mic / voice-effect changes after it; a Hog list's last GO to a set cue or release), unless the cue taken from sets it itself; triggers, GO-next steps, raw OSC / MIDI / MSC, timers, announcements and blackout of skipped cues are not sent. Without fromCue it is a normal TAKE from the top (whatever cue the operator picked in the UI). The result's from says the cue and the scene time it came up at.",
     params: args({ scene: sceneRef, transition, fromCue: cueRef }, ["scene"]),
   },
   cue: {
+    live: true,
     description:
-      "Cue list control. go = fire the next cue (past the last cue a flowing group takes its next scene), including one that would fire by itself (nextCueAuto: true), which then fires early; fire = fire cue `index` and rewind the list to it (the cues after it are un-fired, GO points at the next one). A cue already passed (index before the GO pointer, or already fired) takes the scene back to that cue's moment as the run had it and plays on from there: what later cues put up is gone, they are up again, and markers and time cues ahead fire again as playback reaches them. The next cue or one ahead fires on what is there (cues before it count as passed; time cues already behind the clock wait for GO; on program, a fire ahead chases the music, see music_at); back/skip = move the GO pointer; set = put the pointer on `index`; repeat = re-run the last fired cue. On program, go/fire during a video transition end the transition at once so the cue is seen.",
+      "Cue list control. go = fire the next cue (past the last cue a flowing group takes its next scene), including one that would fire by itself (nextCueAuto: true), which then fires early; fire = fire cue `index` and rewind the list to it (the cues after it are un-fired, GO points at the next one). A cue already passed (index before the GO pointer, or already fired) takes the scene back to that cue's moment as the run had it and plays on from there: what later cues put up is gone, they are up again, and markers and time cues ahead fire again as playback reaches them. An ordinary next GO leaves music running. On program, out-of-order jumps in an opted-in scene rebuild at the music_at plan. With recall off, a fire ahead leaves current music alone and a rewind moves the picture while retaining playing audio. The selected cue always runs its own actions; back/skip = move the GO pointer; set = put the pointer on `index`; repeat = re-run the last fired cue. On program, go/fire during a video transition end the transition at once so the cue is seen.",
     params: args({ target, op: oneOf(["go", "fire", "back", "skip", "set", "repeat"], "What to do."), index: int("0-based cue index for fire/set.") }, ["target", "op"]),
   },
   preview_step: {
@@ -205,6 +206,7 @@ export const AGENT_COMMANDS = {
     params: args({ on: bool("true = start a run, false = stop it."), scene: sceneRef }, ["on"]),
   },
   run_action: {
+    live: true,
     description:
       "Run one cue action right now (its delay still applies), without adding it to a cue: show a layer, start rain, play a clip, move the camera, play a sound, ramp video speed... See schema topic cueActions. On program it reaches the wall; blackout/send/timer/announce only act on program.",
     params: args({ target, action: obj("A CueAction, e.g. {type: \"effect\", effectId, op: \"start\", delay: 0}. `delay` defaults to 0.") }, ["target", "action"]),
@@ -212,7 +214,7 @@ export const AGENT_COMMANDS = {
   seek: {
     live: true,
     description:
-      "Put the scene at `seconds` after the TAKE, like scrubbing a video: the run is rebuilt as it played to there (GO cues where they were pressed in this run, cues that fire by themselves where they fire), so layers, videos, sounds, effects and the GO pointer are what they were at that moment. Cues after it are up again and markers and time cues ahead fire again as playback reaches them; lights / MIDI / OSC are never resent for the stretch jumped over. Held stays held. On program it only works while the scene is held (freeze/transport hold). To scrub in a video's own time, use transport.",
+      "Put the scene at `seconds` after the TAKE, like scrubbing a video: the run is rebuilt as it played to there (GO cues where they were pressed in this run, cues that fire by themselves where they fire), so layers, videos, sounds, effects and the GO pointer are what they were at that moment. Cues after it are up again and markers and time cues ahead fire again as playback reaches them; skipped outward messages are never replayed. An opted-in StageLight page receives the destination timecode. Held stays held. On program it only works while the scene is held (freeze/transport hold). To scrub in a video's own time, use transport.",
     params: args({ target, seconds: num("Scene time in seconds.") }, ["target", "seconds"]),
   },
   freeze: {
@@ -237,13 +239,13 @@ export const AGENT_COMMANDS = {
   transport: {
     live: true,
     description:
-      "Video transport for the scene on `target`: status, hold (freeze on this frame: video, its sound and effects), resume, toggle, seek to `seconds` into a video, or nudge by `seconds` (negative = back). Times are the video's own seconds, not scene time; source `scene` (Whole scene) scrubs scene time itself. Seeking a background, a video layer, a video actor's playing clip or the scene moves the whole scene to that moment as `seek` does (cues after it are up again and fire again on playback); a clip not playing moves the actor alone onto it. On program, seek/nudge only work while held, so the live wall never jumps by accident. Returns held, the video's position and length, and every scrubbable video.",
+      "Inspect, hold, resume, toggle, seek or nudge media on the target. A video or playing sound uses file seconds. Choose scene for whole-scene seconds. Seeking a playing source moves the scene and its scheduled cues together. A stopped actor clip moves only that actor. On program, hold before seeking or nudging. The videos list includes active sounds. Selected StageLight pages follow program transport independently of music recall.",
     params: args(
       {
         target,
         op: oneOf(["status", "hold", "resume", "toggle", "seek", "nudge"], "What to do. Default status."),
-        seconds: num("seek: video seconds to go to. nudge: seconds to move (negative = back)."),
-        source: str('Which video: a key from `videos` ("componentId" or "actorId:clipId"), or a component name. Default: the scene\'s main playing video.'),
+        seconds: num("seek: file seconds to go to. nudge: seconds to move (negative = back)."),
+        source: str('Which source: a key from `videos` ("componentId", "sound:assetId", "actorId:clipId" or "scene"), or a component name. Default: the scene\'s main playing video.'),
       },
       ["target"],
     ),
@@ -323,7 +325,7 @@ export const AGENT_COMMANDS = {
   music_at: {
     readOnly: true,
     description:
-      "The cue sounds that would be playing just before a cue fires (no cue: as the scene is taken), had the show run in sequence from the top, and how far into each file (`offset`, s) — what the music chase starts when the operator fires a cue out of order or takes a scene out of running order (project/chaseMusic, default on). Worked out from the cues: time cues at their time, follow cues after the cue before, video cues at their marker, GO cues when they last fired in a run in sequence (`learned`, project/cueTimings: scene id → cue id → seconds after TAKE; never learned = right after the cue before). `live` = what the live wall plays now.",
+      "Music and ambience at TAKE or immediately before a cue on the planned run, with file offsets in seconds, cue plan, learned timings, live offsets and effective chase, master and sceneEnabled switches. Set scene_update {patch: {chaseMusic: true}} to opt in and patch project/chaseMusic to false to disable all. A manual cue hold overrides learned seconds, then Build estimates. Normal GO never jumps.",
     params: args({ scene: sceneRef, cue: cueRef }, ["scene"]),
   },
   audio_output: {
@@ -338,7 +340,7 @@ export const AGENT_COMMANDS = {
   speakers: {
     live: true,
     description:
-      "The surround speakers of this computer (Settings → Audio): left, right, back1, back2, each one channel of a sound card. A sound action, an announcement (speakers: [...]) or the lightning effect's thunder (param thunderSpeakers: \"back1,back2\") can be sent to any of them instead of the main output; left + right (or back1 + back2) together play it in stereo, one alone in mono. device: \"main\" = a channel of the main output (see audio_output), or any other output listed in outputs, by deviceId or exact name: on Windows a web output (e.g. \"DVS Transmit 3-4\"); on the Mac any CoreAudio device (a Focusrite, headphones), which the app joins with the main output into one device, \"LiveStage Speakers\", the Mac's default output while it runs (combined shows each card's channel offset). channel is 1-based, counted on that card. state says how each speaker is reached now (ok, main output, or fallback: why). A speaker not set up (null) or whose card is missing plays on the main output. Without arguments it only reads (setup + the web outputs that can be chosen). set replaces the named speakers only. test plays a short noise burst on one speaker alone, out loud in the room.",
+      "The surround speakers of this computer (Settings → Audio): left, right, back1, back2, each one channel of a sound card. A sound action, an announcement (speakers: [...]) or the lightning effect's thunder (param thunderSpeakers: \"back1,back2\") can be sent to any of them instead of the main output (a sound can also move between them as it plays: its pans, or a sound.move cue action, see schema cueActions); left + right (or back1 + back2) together play it in stereo, one alone in mono. device: \"main\" = a channel of the main output (see audio_output), or any other output listed in outputs, by deviceId or exact name: on Windows a web output (e.g. \"DVS Transmit 3-4\"); on the Mac any CoreAudio device (a Focusrite, headphones), which the app joins with the main output into one device, \"LiveStage Speakers\", the Mac's default output while it runs (combined shows each card's channel offset). channel is 1-based, counted on that card. state says how each speaker is reached now (ok, main output, or fallback: why). A speaker not set up (null) or whose card is missing plays on the main output. Without arguments it only reads (setup + the web outputs that can be chosen). set replaces the named speakers only. test plays a short noise burst on one speaker alone, out loud in the room.",
     params: args({
       set: obj("Speakers to change: {left: {device: \"main\", channel: 1}, back1: {device: \"DVS Transmit 3-4\", channel: 1}, back2: null}. null = not set up."),
       test: oneOf(["left", "right", "back1", "back2"], "Play a short burst on this speaker alone."),
@@ -371,6 +373,7 @@ export const AGENT_COMMANDS = {
     params: args({ refresh: bool("Re-read the catalog from StageMics before answering."), scene: str("Only this scene: a StageMics scene id, code or name, or a LiveStage scene id it stands for.") }),
   },
   stagelight_link: {
+    live: true,
     description:
       "Set up the link to StageLight, the lighting desk (OSC; Settings → StageLight). Only the fields given change. enabled is this computer's own switch (never taken from another machine's show file). StageLight's show port is 1461; dev desks use others (1471). mirror = also send every live TAKE as trigger \"scene.<code>\" and every GO as \"cue.<code>.<n>\". code = StageLight's optional code from another computer (Settings → Other computers in StageLight); without it StageLight answers /stagelight/error \"…needs its code…\". Switching it on also switches on OSC listening (project/io/osc/enabled), which StageLight's replies need. Pings StageLight and returns stagelight_status.",
     params: args({
@@ -379,6 +382,7 @@ export const AGENT_COMMANDS = {
       port: int("StageLight's OSC listen port."),
       mirror: bool("Mirror live TAKE / GO as named triggers."),
       code: str("StageLight's optional code (4–12 digits; Settings → Other computers in StageLight). Sent with every ping so StageLight lets this computer in. \"\" = no code."),
+      timecodePages: { type: "array", items: { type: "string" }, description: "Replace the list of page IDs that follow Program playback, hold and scrub through absolute goCue actions. [] switches it off. Requires timecode-v1." },
     }),
   },
   wall_video: {
@@ -449,7 +453,7 @@ export const AGENT_COMMANDS = {
     }),
   },
   scene_update: {
-    description: "Change scene fields by deep merge (objects merge, arrays and values replace): name, notes, environment, transition, stopCarriedSounds (true: taking it fades out music still playing from earlier scenes), skip (true: skipped in the show like a hidden slide; GO, flow, take-next, the run and take-scene actions aimed at it go on to the next scene; null or false plays it again), look, cameraMotion, plateLight, framing, markers, cameraShots, defaultShotId...",
+    description: "Change scene fields by deep merge (objects merge, arrays and values replace): name, notes, environment, transition, chaseMusic (opt in to music recall on jumps, default false, gated by project/chaseMusic), stopCarriedSounds (true: taking it fades out music still playing from earlier scenes), skip (true: skipped in the show like a hidden slide; GO, flow, take-next, the run and take-scene actions aimed at it go on to the next scene; null or false plays it again), look, cameraMotion, plateLight, framing, markers, cameraShots, defaultShotId...",
     params: args({ scene: sceneRef, patch: obj("Fields to merge.") }, ["scene", "patch"]),
   },
   scene_duplicate: {
@@ -512,7 +516,7 @@ export const AGENT_COMMANDS = {
   },
   cue_add: {
     description:
-      'Add a cue to a scene. A cue is {name, notes, actions: CueAction[], fire?}; fire = {mode: "go"} (default) | {mode: "time", at} | {mode: "follow", after} | {mode: "video"} (fired by a media marker with cueId). Action types: schema topic cueActions. Lighting is type "send" with a message: {type: "send", message: {type: "stagelight", op: "goCue", page: "Act 1", cue: "4"}, delay: 0} or a Hog message.',
+      'Add a cue to a scene. A cue is {name, notes, actions: CueAction[], fire?, hold? (planned seconds from the previous cue to this manual GO)}; fire = {mode: "go"} (default) | {mode: "time", at} | {mode: "follow", after} | {mode: "video"} (fired by a media marker with cueId). Action types: schema topic cueActions. Lighting is type "send" with a message: {type: "send", message: {type: "stagelight", op: "goCue", page: "Act 1", cue: "4"}, delay: 0} or a Hog message.',
     params: args(
       {
         scene: sceneRef,
@@ -524,7 +528,7 @@ export const AGENT_COMMANDS = {
   },
   cue_update: {
     description: "Change a cue by deep merge (actions are replaced as a whole when given: to edit or remove one action, get_scene, change the list, send it back).",
-    params: args({ scene: sceneRef, cue: cueRef, patch: obj("Fields to merge: name, notes, actions, fire, hold (GO cues: planned seconds after the cue before, for the timeline).") }, ["scene", "cue", "patch"]),
+    params: args({ scene: sceneRef, cue: cueRef, patch: obj("Fields to merge: name, notes, actions, fire, hold (GO cues: planned seconds after the cue before, for the timeline and music recall. null resets to automatic).") }, ["scene", "cue", "patch"]),
   },
   cue_remove: {
     destructive: true,

@@ -13,5 +13,5 @@
     "types": ["node"]
   },
   "include": ["*.ts", "../src/agent/spec.ts", "../scripts/*.ts"],
-  "exclude": ["../scripts/stagenet-check.ts"]
+  "exclude": ["../scripts/stagenet-check.ts", "../scripts/playback-check.ts"]
 }

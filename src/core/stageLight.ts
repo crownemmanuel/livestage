@@ -47,6 +47,8 @@ export interface StageLightSettings {
    * StageLight lets this computer in (OSC and wall video) until its code changes. Empty = no code.
    */
   code?: string;
+  /** Explicit page IDs whose absolute GO cues follow the program transport. Empty or absent = off. */
+  timecodePages?: string[];
   /** StageLight's pages, cues, triggers and library cues as last read from it, so cues can be built while it is off. */
   catalog?: StageLightCatalog | null;
 }
@@ -149,6 +151,38 @@ export function stageLightOsc(m: StageLightMessage): { address: string; args: Os
   }
 }
 
+/** State of one page, measured from the programmed GO (the desk resolves its own auto-follows). */
+export interface LightAnchor {
+  page: string;
+  entry: string;
+  at: number; // scene ms
+}
+
+/** A seek folds the past in chronological order. Never issue an intermediate GO. */
+export function lightAnchorAfter(previous: LightAnchor | null, m: StageLightMessage, at: number): LightAnchor | null {
+  switch (m.op) {
+    case "goCue": return { page: m.page, entry: m.cue, at };
+    case "go":
+    case "back":
+    case "stop": return null;
+    case "releasePage": return m.page === previous?.page ? null : previous;
+    default: return previous;
+  }
+}
+
+export function pageFollowsClock(link: StageLightSettings, page: string): boolean {
+  if (!link.timecodePages?.length) return false;
+  const id = findCatalogPage(link.catalog, page)?.id ?? page;
+  return link.timecodePages.includes(id) || link.timecodePages.includes(page);
+}
+
+export function stageLightTimecode(anchor: LightAnchor, sceneMs: number, state: 0 | 1 | -1 | -2, session: string, seq: number, seek = false) {
+  const seconds = Math.max(0, (sceneMs - anchor.at) / 1000);
+  const args = [s(anchor.page), s(anchor.entry), f(seconds), i(state), s(session), i(seq)];
+  if (seek) args.push(i(1));
+  return { address: "/stagelight/timecode", args };
+}
+
 /** Ask StageLight for /stagelight/hello, sent to `replyPort` (LiveStage's OSC listen port) when given. */
 /** `/stagelight/ping [i:replyPort] [s:code]`: StageLight 0.8.1+ reads a text argument as its code; older builds ignore it. */
 export function stageLightPing(replyPort: number | null, code?: string | null): { address: string; args: OscWireArg[] } {
@@ -202,7 +236,7 @@ const MIRROR_NAME = /^(scene|cue)\.[\d.]+$/;
 // ---------------------------------------------------------------- replies
 
 export type StageLightReply =
-  | { kind: "hello"; app: string; version: string; armed: boolean | null; page: string; cue: string; /** null = a StageLight without the catalog (before 0.3). */ catalogRevision: number | null; /** 7th arg: StageLight's operator took over and it ignores remote show commands (ours too). */ manualTakeover: boolean }
+  | { kind: "hello"; app: string; version: string; armed: boolean | null; page: string; cue: string; /** null = a StageLight without the catalog (before 0.3). */ catalogRevision: number | null; /** 7th arg: StageLight's operator took over and it ignores remote show commands (ours too). */ manualTakeover: boolean; timecode: boolean }
   | { kind: "catalogBegin"; revision: number; pages: number; triggers: number; library: number }
   | { kind: "catalogPage"; id: string; name: string; number: number; cues: number; color: string }
   | { kind: "catalogCue"; pageId: string; number: number; entryId: string; name: string; follow: "manual" | "auto"; fade: number }
@@ -222,7 +256,7 @@ export function parseStageLightReply(address: string, args: (number | string | b
   switch (address) {
     case "/stagelight/hello":
       // A target test sends just "StageLight" "test".
-      return { kind: "hello", app: t(0), version: t(1), armed: args.length > 2 ? n(2) === 1 : null, page: t(3), cue: t(4), catalogRevision: args.length > 5 && Number.isFinite(n(5)) ? n(5) : null, manualTakeover: args.length > 6 && n(6) === 1 };
+      return { kind: "hello", app: t(0), version: t(1), armed: args.length > 2 ? n(2) === 1 : null, page: t(3), cue: t(4), catalogRevision: args.length > 5 && Number.isFinite(n(5)) ? n(5) : null, manualTakeover: args.length > 6 && n(6) === 1, timecode: t(7) === "timecode-v1" };
     case "/stagelight/catalog/begin":
       return { kind: "catalogBegin", revision: n(0), pages: n(1), triggers: n(2), library: n(3) };
     case "/stagelight/catalog/page":

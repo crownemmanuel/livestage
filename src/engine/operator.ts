@@ -3,6 +3,7 @@
 // persistence and show-control I/O (incoming triggers, outgoing notifications, media markers).
 
 import { now, sceneNow } from "@/core/clock";
+import { uid } from "@/core/ids";
 import { onBus, packProgram, send } from "@/core/bus";
 import { clipStateAt } from "@/core/clipActor";
 import { LION_KEYMAP, LION_MOVE_KEYS } from "@/core/lion";
@@ -12,9 +13,11 @@ import { stepActors, type ActorInput } from "@/core/sim";
 import { steadyInterval } from "@/core/steadyTimer";
 import type { ActorPoses, Cue, CueAction, IoAction, IoMessage, MediaMarker, MediaSettings, Scene, SceneRuntime, SoundEvent, TimerOp, TransitionSpec } from "@/core/types";
 import { flowNext, nextPlayable, playable, sceneCodes } from "@/core/groups";
-import { carriedSounds } from "@/core/music";
+import { carriedSounds, carryInto, isSoundAction, lifePlaying, soundLives } from "@/core/music";
+import { runCuePins } from "@/core/timeline";
+import { isBed, jumpStarts } from "@/core/musicPlan";
 import { create } from "zustand";
-import { cueStarts, layoutScene, timelineAssetIds } from "./timeline";
+import { cueStarts, layoutScene, timelineAssetIds, timelineEnv } from "./timeline";
 import { useProject } from "@/store/project";
 import { useShow, type Target } from "@/store/show";
 import { describeMessage, ioLog, sendMessage, setIoActionHandler, startIo } from "./io";
@@ -23,9 +26,10 @@ import { startStreamDeck } from "./streamdeck";
 import { isSoundMicMessage, micMoveVerdict, type MicMove } from "@/core/soundControl";
 // transport.ts imports this module too; only functions cross, at run time, so the cycle is safe.
 import { knownDuration, probeDurations } from "./transport";
-import { mirrorToStageLight } from "./stageLight";
+import { lightAnchorAfter, pageFollowsClock, type LightAnchor } from "@/core/stageLight";
+import { clockStageLight, mirrorToStageLight, pollStageLightClock } from "./stageLight";
 import { previewLightsAllowed } from "./wallVideoLink";
-import { chaseForCue, chaseForTake, chaseMusicOn, learnSoundLengths } from "./musicChase";
+import { chaseSeed, chaseMusicOn, learnSoundLengths, musicAt, soundDuration } from "./musicChase";
 import { armLiveState, flushLiveState, loadLiveState, setPendingSource, startLiveStatePersistence, type PendingRecord } from "./persist";
 import { warmSounds } from "./audio";
 import { mp4Duration } from "@/render/video/mp4";
@@ -124,7 +128,6 @@ export async function takeScene(sceneId: string, override?: TransitionSpec | nul
   try {
     const show = useShow.getState();
     const spec = await resolveTransition(override ?? show.nextTransition ?? scene.transition);
-    cancelPending("program");
     const live = show.program.standby ? null : show.program.runtime?.scene;
     const wasLive = live?.id ?? null;
     // The story goes on (carried music plays on) when the next scene in the running order is taken, or one
@@ -136,14 +139,16 @@ export async function takeScene(sceneId: string, override?: TransitionSpec | nul
       (nextPlayable(order, live.id)?.id === scene.id || live.cues.some((c) => c.actions.some((a) => a.type === "takeScene" && playable(order, a.sceneId)?.id === scene.id)));
     const rt = show.program.runtime;
     // A run that went in sequence teaches when its scene hands over (for scenes that end on a GO or a TAKE).
-    if (continues && rt && !jumpedRuns.has(rt.key)) useProject.getState().setCueTiming(rt.scene.id, "@end", sceneNow(rt) / 1000);
+    if (continues && rt && !rt.jumped && rt.cuePointer >= rt.scene.cues.length) useProject.getState().setCueTiming(rt.scene.id, "@end", sceneNow(rt) / 1000);
     // Out of running order: the music the story would have reached by now comes in where it would be.
     // (Lengths are learned ahead by warmShowMedia; this only waits for ones that are still missing.)
-    if (!continues && chaseMusicOn()) await learnSoundLengths(TAKE_WAIT_MS);
-    const chase = continues ? [] : chaseForTake(scene.id);
-    if (from === null) useShow.getState().take(scene, spec, continues, chase);
-    else {
-      atCue = await takeAtCue(scene, spec, continues, chase, from);
+    if ((!continues || from !== null) && chaseMusicOn(scene.id)) await learnSoundLengths(TAKE_WAIT_MS);
+    if (from === null) {
+      const chase = continues || !chaseMusicOn(scene.id) ? [] : chaseSeed(musicAt(scene.id, null, scene));
+      cancelPending("program");
+      useShow.getState().take(scene, spec, continues, chase);
+    } else {
+      atCue = await takeAtCue(scene, spec, from);
       // It could not be built: the wall is left as it was (the status bar says why).
       if (!atCue) return;
     }
@@ -193,24 +198,24 @@ export function takeLive(sceneId: string, override?: TransitionSpec | null): Pro
  * own times, so backgrounds, layers, clips and sounds are in place), then cue `index` fires as the scene comes
  * up and GO points at the cue after it. The cues before it count as passed: their time, follow and marker cues
  * never fire after the take. Music from earlier scenes is chased in as for any out-of-order take; the scene's
- * own sounds come in part-way where the clock says. Of the lights / mics / MIDI / OSC the skipped cues would
+ * earlier music and ambience come in only if the scene and master enable recall. Of the lights / mics / MIDI / OSC the skipped cues would
  * have sent, only the state they leave is sent (lightAndMicState); timers, announcements, blackout and holds
  * of skipped cues are not replayed. Returns what goes out once the take has been announced.
  */
-async function takeAtCue(scene: Scene, spec: TransitionSpec, continues: boolean, chase: SoundEvent[], index: number) {
+async function takeAtCue(scene: Scene, spec: TransitionSpec, index: number) {
   // The layout needs media lengths: give a cold one a moment (a normal TAKE waits as long for sound lengths).
   await Promise.race([probeDurations(useShow.getState().assets, timelineAssetIds(scene)), new Promise<void>((r) => setTimeout(r, TAKE_WAIT_MS))]);
-  const plan = cueStarts(scene);
-  const T = Math.max(0, plan[index] ?? plan.slice(0, index).reduce<number>((m, x) => Math.max(m, x ?? 0), 0));
-  const starts = scene.cues.map((_, j) => (j < index ? Math.min(plan[j] ?? T, T) : j === index ? T : null));
+  const recall = chaseMusicOn(scene.id) ? musicAt(scene.id, index, scene) : null;
+  const { time: T, starts } = jumpStarts(recall?.starts ?? cueStarts(scene), index);
+  const chase = chaseSeed(recall);
   let built: RunAt | null = null;
   try {
-    useShow.getState().take(scene, spec, continues, chase, (fresh) => {
+    useShow.getState().take(scene, spec, false, chase, (fresh) => {
       // The fresh run's scene time 0 is the TAKE (after its preroll): T seconds earlier, so it comes up at T.
       const base = fresh.clock.base - T * 1000;
-      const b = buildRunAt("program", scene, fresh.key, base, T, starts, fresh.sounds ?? [], index);
+      const b = buildRunAt("program", scene, fresh.key, base, T, starts, fresh.sounds ?? [], index, recall ? "beds" : "none");
       built = b;
-      return { rt: { ...b.rt, clock: { base, pausedAt: null, reached: T * 1000 } }, poses: b.poses };
+      return { rt: { ...b.rt, jumped: true, rebuiltAt: now(), clock: { base, pausedAt: null, reached: T * 1000 } }, poses: b.poses };
     });
   } catch (e) {
     ioLog("error", `Take from cue ${index + 1} failed, nothing changed: ${e instanceof Error ? e.message : String(e)}`);
@@ -220,10 +225,9 @@ async function takeAtCue(scene: Scene, spec: TransitionSpec, continues: boolean,
   const b = built as RunAt | null;
   if (!b || !rt || rt.scene.id !== scene.id) return null;
   lastPoll.program = null;
+  cancelPending("program");
   pending.program = b.later;
   for (const f of b.follows) armFollow("program", rt, f.i, f.at);
-  // A jump: its cue timings are not learned.
-  jumpedRuns.add(rt.key);
   const catchUp = lightAndMicState(b.pastOut, b.nowOut);
   const cue = scene.cues[index];
   ioLog("info", `Taken from cue ${index + 1} (${cue.name}) at ${Math.floor(T / 60)}:${String(Math.floor(T % 60)).padStart(2, "0")}${catchUp.length ? `; lights / mics set to it: ${catchUp.map((m) => describeMessage(m, { sceneId: scene.id })).join(", ")}` : ""}`);
@@ -232,6 +236,10 @@ async function takeAtCue(scene: Scene, spec: TransitionSpec, continues: boolean,
       // In order, so the scene a mic cue belongs to is active before the cue, then the picked cue's own sends.
       for (const m of catchUp) {
         if (useShow.getState().program.runtime?.key !== rt.key) return;
+        if (m.type === "stagelight" && m.op === "goCue") {
+          // A relative step or release after this GO invalidates the old anchor.
+          if (!b.light || clockStageLight(rt, b.light, true)) continue;
+        }
         await sendMessage(m, { sceneId: scene.id });
       }
       if (useShow.getState().program.runtime?.key !== rt.key) return;
@@ -350,7 +358,8 @@ function fireOverdue(target: Target, wall: number) {
   });
   // An action that swaps the run (a take) ends the rest of this batch.
   const same = () => rtFor(target)?.key === rt?.key;
-  for (const p of ready) if (same()) execAction(target, p.action);
+  ready.sort((a, b) => (a.sceneAt ?? a.fireAt) - (b.sceneAt ?? b.fireAt));
+  for (const p of ready) if (same()) execAction(target, p.action, p.sceneAt);
   for (const f of readyFollows) if (same()) f.run();
 }
 
@@ -358,7 +367,7 @@ export function pendingCount(target: Target) {
   return pending[target].length;
 }
 
-function execAction(target: Target, a: CueAction) {
+function execAction(target: Target, a: CueAction, sceneAt?: number) {
   if (a.type === "blackout") {
     // Lights-out is a live-output control; rehearsing in preview leaves the wall alone.
     if (target === "program") useShow.getState().setBlackout(a.on, a.fade);
@@ -375,8 +384,12 @@ function execAction(target: Target, a: CueAction) {
   if (a.type === "send") {
     // Messages leave the building only from the live show. While rehearsing with the wall video link on,
     // a preview cue's StageLight message goes too, to an unarmed StageLight only (docs/WALL_VIDEO_LINK.md).
-    if (target === "program") void sendMessage(a.message, { sceneId: useShow.getState().program.runtime?.scene.id ?? null });
-    else if (a.message.type === "stagelight" && previewLightsAllowed()) void sendMessage(a.message, { sceneId: useShow.getState().preview?.scene.id ?? null });
+    if (target === "program") {
+      const rt = useShow.getState().program.runtime;
+      if (rt && a.message.type === "stagelight" && a.message.op === "goCue" &&
+          clockStageLight(rt, lightAnchorAfter(null, a.message, sceneAt ?? sceneNow(rt)), false)) return;
+      void sendMessage(a.message, { sceneId: rt?.scene.id ?? null });
+    } else if (a.message.type === "stagelight" && previewLightsAllowed()) void sendMessage(a.message, { sceneId: useShow.getState().preview?.scene.id ?? null });
     return;
   }
   if (a.type === "timer") {
@@ -403,7 +416,7 @@ export function runCue(target: Target, cue: Cue) {
   const t0 = rt ? sceneNow(rt) : 0;
   for (const a of cue.actions) {
     if (a.delay > 0 && rt) scheduleAction(target, a, rt, t0 + a.delay * 1000, cue.id);
-    else execAction(target, a);
+    else execAction(target, a, t0);
   }
 }
 
@@ -443,36 +456,28 @@ export function fireCue(target: Target, index: number, auto = false, rewind = fa
   // (scene time 0 and the like) leave the transition alone.
   const prog = useShow.getState().program;
   if (target === "program" && !auto && prog.transition?.spec.kind === "video") useShow.getState().finishTransition(prog.takeCount);
-  if (target === "program") {
-    // Fired by hand out of order (ahead of cues not run yet, or back): the music chases to where it would be.
-    const jump = !auto && (index !== rt.cuePointer || rt.scene.cues.slice(0, index).some((c) => !rt.fired?.includes(c.id)));
-    if (jump) {
-      jumpedRuns.add(rt.key);
-      if (chaseMusicOn()) {
-        dropPendingSounds(cue.id);
-        const events = chaseForCue(rt, index);
-        if (events.length) useShow.getState().dispatch("program", { type: "sounds", events });
-      }
-    } else if (!jumpedRuns.has(rt.key) && cue.fire?.mode !== "time" && cue.fire?.mode !== "follow") {
-      // A GO or video cue of a run in sequence: remember when it fired, for the chase's timeline.
-      useProject.getState().setCueTiming(rt.scene.id, cue.id, sceneNow(rt) / 1000);
+  // The pointer can be moved by Skip/Back/Set. Compare against the last cue actually
+  // reached, so one Skip is one jump, and an AUTO that ran early never chases the next GO.
+  const jump = target === "program" && !auto && (index !== rt.cuePointer || rt.fired?.includes(cue.id) ||
+    (index > 0 && !rt.fired?.includes(rt.scene.cues[index - 1].id)));
+  if (jump && chaseMusicOn(rt.scene.id)) {
+    const plan = musicAt(rt.scene.id, index, rt.scene);
+    if (plan) {
+      const { time, starts } = jumpStarts(plan.starts, index);
+      seekScene(target, time, starts, { hold: false, fire: index, recall: chaseSeed(plan) });
+      return;
     }
   }
-  useShow.getState().dispatch(target, { type: "cueFired", index, rewind });
+  if (target === "program" && !jump && !rt.jumped && cue.fire?.mode !== "time" && cue.fire?.mode !== "follow") {
+    useProject.getState().setCueTiming(rt.scene.id, cue.id, sceneNow(rt) / 1000);
+  }
+  useShow.getState().dispatch(target, { type: "cueFired", index, rewind: rewind || jump, jumped: !!jump });
   // A cue firing by itself while rehearsing must not swap the scene out from under the editor.
   // (A rehearsal run follows the show's takes on purpose.)
   runCue(target, auto && target === "preview" && !useRun.getState().on ? { ...cue, actions: cue.actions.filter((a) => a.type !== "takeScene") } : cue);
   if (target === "program") notifyCue(rt, index, cue);
   const cur = rtFor(target);
   if (cur?.key === rt.key) armFollow(target, cur, index, sceneNow(cur));
-}
-
-/** Live runs where the operator jumped: their cue timings are not learned (see Project.cueTimings). */
-const jumpedRuns = new Set<string>();
-
-/** A music chase replaces the sounds other cues of the live scene still had waiting to start. */
-function dropPendingSounds(exceptCueId: string) {
-  pending.program = pending.program.filter((p) => p.action.type !== "sound" || p.cueId === exceptCueId);
 }
 
 /** Scene-time cues whose moment has come. Called from the 60 Hz loop. */
@@ -533,26 +538,7 @@ function seekSceneOf(target: Target, rt: SceneRuntime): Scene {
  * layout from those GO times).
  */
 function runStarts(rt: SceneRuntime, scene: Scene, planGo = false): (number | null)[] {
-  const isGo = (c: Cue) => (c.fire?.mode ?? "go") === "go";
-  const starts = cueStarts(
-    scene,
-    scene.cues.map((c) => {
-      const at = rt.firedAt?.[c.id];
-      if (at != null && (isGo(c) || rt.fired?.includes(c.id))) return at / 1000;
-      return isGo(c) && !planGo ? null : undefined;
-    }),
-  );
-  if (planGo) return starts;
-  // A GO pressed after cues that now come later (one fired early by hand, then laid out at its marker),
-  // or after a GO not pressed, has not happened yet: it waits for GO again.
-  let latest = -Infinity;
-  let gap = false;
-  return starts.map((s, i) => {
-    const v = isGo(scene.cues[i]) && s != null && (gap || s < latest) ? null : s;
-    if (v == null) gap = true;
-    else latest = Math.max(latest, v);
-    return v;
-  });
+  return cueStarts(scene, runCuePins(rt, scene, planGo));
 }
 
 /**
@@ -566,28 +552,35 @@ function runStarts(rt: SceneRuntime, scene: Scene, planGo = false): (number | nu
  * keeps its key, so canvases and video decoders stay mounted. `hold`: held on that frame (default: as
  * it was). `fire`: the cue the operator fired at this moment, whose own outward actions go out now.
  */
-export function seekScene(target: Target, seconds: number, starts: (number | null)[], opts: { hold?: boolean; fire?: number } = {}) {
+export function seekScene(target: Target, seconds: number, starts: (number | null)[], opts: { hold?: boolean; fire?: number; recall?: SoundEvent[] } = {}) {
   const cur = rtFor(target);
   if (!cur || (target === "program" && useShow.getState().program.standby)) return;
-  cancelPending(target);
   const scene = seekSceneOf(target, cur);
   const live = target === "program";
   const T = Math.max(0, seconds);
   const wall = now();
   const base = wall - T * 1000;
-  // Music carried in from earlier scenes (or chased in at the take) began before this run: it stays.
-  const sounds = (cur.sounds ?? []).filter((ev) => ev.chase && ev.at <= 0);
-  const built = buildRunAt(target, scene, cur.key, base, T, starts, sounds, opts.fire);
-  let rt = built.rt;
-  const held = opts.hold ?? cur.clock.pausedAt !== null;
-  // Everything up to this moment counts as played; everything after it plays again.
-  rt = { ...rt, firedAt: { ...cur.firedAt, ...rt.firedAt }, clock: { base, pausedAt: held ? wall : null, reached: T * 1000 }, rebuiltAt: wall };
+  // Explicit transport always scrubs the actual run. With recall off, a cue rewind
+  // moves the picture but leaves current audio at its real position, on the new clock.
+  const preserve = live && opts.fire != null && !opts.recall;
+  const initial = opts.recall ?? cur.initialSounds ?? (cur.sounds ?? []).filter((ev) => ev.chase && ev.at <= 0);
+  const t = sceneNow(cur, wall);
+  const sounds = preserve ? soundLives(cur.sounds ?? [], soundDuration).filter((l) => lifePlaying(l, t))
+    .map((life) => carryInto(life, t - T * 1000, !!life.ev.chase)) : initial;
+  const built = buildRunAt(target, scene, cur.key, base, T, starts, sounds, opts.fire, preserve ? "none" : opts.recall ? "beds" : "all", cur.audioJump);
+  cancelPending(target);
+  const rt = { ...built.rt, preserveAudio: preserve, jumped: true,
+    firedAt: { ...(opts.fire == null ? cur.firedAt : {}), ...built.rt.firedAt },
+    clock: { base, pausedAt: (opts.hold ?? cur.clock.pausedAt !== null) ? wall : null, reached: T * 1000 }, rebuiltAt: wall };
   useShow.getState().replaceRun(target, rt, built.poses);
   lastPoll[target] = null;
   pending[target] = built.later;
   for (const f of built.follows) armFollow(target, rt, f.i, f.at);
   if (live) {
-    jumpedRuns.add(rt.key);
+    // Never retransmit skipped sends. Only an opted-in absolute lighting state can be located.
+    if (!built.nowOut.some((a) => a.type === "send" && stateSlot(a.message) === "lights:look")) {
+      clockStageLight(rt, built.light, true);
+    }
     const fired = opts.fire != null ? scene.cues[opts.fire] : undefined;
     if (fired) {
       const prog = useShow.getState().program;
@@ -610,6 +603,7 @@ interface RunAt {
   nowOut: CueAction[];
   /** The outward actions of the other cues that would have gone out up to T, in order: never sent by a seek. */
   pastOut: CueAction[];
+  light: LightAnchor | null;
 }
 
 /**
@@ -618,10 +612,16 @@ interface RunAt {
  * to T applied at its own scene time on top of `sounds`. Pure apart from reading `target` (on the live wall,
  * outward actions still ahead wait too; in the preview only what it replays and holds).
  */
-function buildRunAt(target: Target, scene: Scene, key: string, base: number, T: number, starts: (number | null)[], sounds: SoundEvent[], fire?: number): RunAt {
+function buildRunAt(target: Target, scene: Scene, key: string, base: number, T: number, starts: (number | null)[], sounds: SoundEvent[], fire?: number, priorAudio: "all" | "none" | "beds" = "all", previousJump?: SceneRuntime["audioJump"]): RunAt {
   const live = target === "program";
   let rt: SceneRuntime = { ...createRuntime(scene, base), key };
   rt.sounds = sounds;
+  rt.initialSounds = sounds;
+  const p = useProject.getState().project;
+  const jump = fire != null && priorAudio !== "all" ? { cueId: scene.cues[fire].id, beds: priorAudio === "beds" } : previousJump;
+  rt.audioJump = jump;
+  const before = jump ? scene.cues.findIndex((c) => c.id === jump.cueId) : -1;
+  const env = jump?.beds ? timelineEnv(p.assets, p.scenes) : null;
   let poses = createPoses(scene);
   const steps: { t: number; i: number; j: number; cmd: Command }[] = [];
   const later: PendingRecord[] = [];
@@ -634,11 +634,29 @@ function buildRunAt(target: Target, scene: Scene, key: string, base: number, T: 
     steps.push({ t: s, i, j: -1, cmd: { type: "cueFired", index: i } });
     cue.actions.forEach((a, j) => {
       const at = s + Math.max(0, a.delay || 0);
+      if (i < before && isSoundAction(a)) {
+        if (!env) return;
+        if (a.type === "sound" && a.assetId && !isBed({ ...a, assetId: a.assetId }, env)) {
+          // Keep the original fade timestamp and delay, without playing the skipped line.
+          // A later restart of the same bed must not inherit an earlier line's fade.
+          if (a.fadeOthers && at <= T) {
+            const fade = { id: uid("snd"), assetId: "", volume: 0, at: at * 1000, fadeOthers: a.fadeOthers };
+            steps.push({ t: at, i, j, cmd: { type: "sounds", events: [fade] } });
+          }
+          return;
+        }
+      }
       if (at <= T) {
         if (replayed(a)) steps.push({ t: at, i, j, cmd: a });
         else if (live && i === fire && !(a.delay > 0)) nowOut.push(a);
         else past.push({ t: at, i, j, a });
       } else if (live || (replayed(a) || a.type === "clock")) {
+        // A skipped cue must not schedule a future blackout, TAKE, raw send or timer.
+        // Absolute light entries on the media timeline are still due at their programmed time.
+        if (i < before && !replayed(a)) {
+          if (a.type !== "send" || a.message.type !== "stagelight" || a.message.op !== "goCue" ||
+              !p.io?.stagelight || !pageFollowsClock(p.io.stagelight, a.message.page)) return;
+        }
         later.push({ target, fireAt: base + at * 1000, action: a, cueId: cue.id, runKey: key, sceneAt: at * 1000 });
       }
     });
@@ -649,7 +667,11 @@ function buildRunAt(target: Target, scene: Scene, key: string, base: number, T: 
   steps.sort((a, b) => a.t - b.t || a.i - b.i || a.j - b.j);
   for (const st of steps) ({ rt, poses } = applyCommand(rt, poses, st.cmd, base + st.t * 1000));
   past.sort((a, b) => a.t - b.t || a.i - b.i || a.j - b.j);
-  return { rt, poses, later, follows, nowOut, pastOut: past.map((p) => p.a) };
+  let light: LightAnchor | null = null;
+  for (const { a, t } of past) {
+    if (a.type === "send" && a.message.type === "stagelight") light = lightAnchorAfter(light, a.message, t * 1000);
+  }
+  return { rt, poses, later, follows, nowOut, pastOut: past.map((p) => p.a), light };
 }
 
 /** Scrub the run on `target` to `seconds` of scene time, replaying it as it happened (seekScene). */
@@ -780,13 +802,13 @@ export const cueControl = {
   },
   /**
    * Fire now: fire cue `index` and rewind the list to it, so the cues after it are up again. A cue already
-   * passed takes the scene back to its moment (rewindTo); the next cue, or one ahead, fires on what is there.
+   * passed rewinds the scene. With music recall enabled, fireCue handles jumps in both directions.
    */
   fire(target: Target, index: number) {
     const rt = rtFor(target);
     const cue = rt?.scene.cues[index];
     if (!rt || !cue) return;
-    if (index < rt.cuePointer || rt.fired?.includes(cue.id)) rewindTo(target, index);
+    if ((index < rt.cuePointer || rt.fired?.includes(cue.id)) && !(target === "program" && chaseMusicOn(rt.scene.id))) rewindTo(target, index);
     else fireCue(target, index, false, true);
   },
   repeat(target: Target) {
@@ -1298,6 +1320,7 @@ export function startOperatorServices(): () => void {
     const dt = Math.min(0.1, (t - last) / 1000);
     last = t;
     fireOverdue("program", t);
+    pollStageLightClock(t);
     fireOverdue("preview", t);
     const s = useShow.getState();
     // A transition that is over is ended here too: the timer that normally ends it (store/show.ts take) is a
