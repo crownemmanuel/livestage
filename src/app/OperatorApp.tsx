@@ -4,7 +4,7 @@ import { startProgramAudio, unlockAudio } from "@/engine/audio";
 import { startMeters } from "@/engine/meters";
 import { learnSoundLengths } from "@/engine/musicChase";
 import { startAudioRouting } from "@/engine/audioOutput";
-import { cancelPending, cueControl, restoreLiveState, startOperatorServices, takeLive } from "@/engine/operator";
+import { cancelDelayed, cueControl, restoreLiveState, startOperatorServices, takeLive } from "@/engine/operator";
 import { toggleHoldFor } from "@/engine/transport";
 import { useProject } from "@/store/project";
 import { useShow } from "@/store/show";
@@ -131,7 +131,7 @@ export function OperatorApp() {
       } else if (e.code === "KeyB" && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.repeat) {
         show.setBlackout(!show.program.blackout?.on);
       } else if (e.code === "Escape") {
-        cancelPending("program");
+        cancelDelayed("program");
       } else if ((e.code === "ArrowDown" || e.code === "ArrowUp") && !e.ctrlKey && !e.metaKey && !e.altKey && proj.mode === "show") {
         e.preventDefault();
         // One scene per press: each step mounts a new preview, so a held key would stack them up.

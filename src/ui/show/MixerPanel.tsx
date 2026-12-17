@@ -72,7 +72,7 @@ export function MixerPanel() {
           <span className="text-[12px] text-muted-foreground">{sources.length ? `${sources.length} playing` : "nothing playing"}</span>
         </button>
         <InfoTip side="left">
-          Every sound on the live wall right now: music (violet), voice (blue), ambience (green), effects (orange) and video with its sound on (amber). The speakers it plays on are chosen under Settings → Audio output. Each fader trims that source on the speakers (100% = as designed). Surround speaker levels are under Settings → Audio output. The levels are saved in the show file, so they stay through takes and reloads,
+          Every sound on the live wall right now: music (violet), voice (blue), ambience (green), effects (orange) and video with its sound on (amber). The speakers it plays on are chosen under Settings → Audio output. Each fader trims that source on the speakers (100% = as designed). A fader move is kept for the scene that is live: a sound that carries into the next scene glides to that scene's own level, or to the show-wide level where the scene has none of its own ("this scene" marks a scene level; click it to drop it). Surround speaker levels are under Settings → Audio output. The levels are saved in the show file, so they stay through takes and reloads,
           come back the next time the same sound or video plays, and travel with show packages and cloud sync (taking in a version whose levels differ from the ones set here asks which to keep).
         </InfoTip>
         <ControllerViewButton className="ml-auto" />
@@ -94,11 +94,11 @@ export function MixerPanel() {
             variant="ghost"
             size="sm"
             className={cn("h-6 gap-1 px-1.5 text-[12px] text-muted-foreground", confirmReset && "text-live")}
-            title="Put every source back to its designed volume (clears the levels saved in the show)"
+            title="Put every source back to its designed volume in every scene (clears the levels saved in the show)"
             onClick={() => {
               if (!confirmReset) return setConfirmReset(true);
               setConfirmReset(false);
-              for (const k of Object.keys(useShow.getState().program.mix ?? {})) setMix(k, null);
+              for (const k of Object.keys(useShow.getState().program.mix ?? {})) setMix(k, null, { exact: true });
             }}
           >
             <RotateCcw className="size-3" /> {confirmReset ? "Reset all levels?" : "Reset"}
@@ -134,6 +134,16 @@ export function MixerPanel() {
                       <Icon className={cn("size-3.5", look.color)} />
                     </span>
                     <span className="truncate" title={src.name}>{src.name}</span>
+                    {src.sceneLevel && (
+                      <button
+                        type="button"
+                        className="ml-auto shrink-0 rounded bg-violet-500/15 px-1 text-[10.5px] text-violet-300 hover:bg-violet-500/30"
+                        title="This scene has its own level for this sound. Click to use the show-wide level here."
+                        onClick={() => setMix(src.key, null)}
+                      >
+                        this scene
+                      </button>
+                    )}
                   </div>
                   <Slider className="mt-1" value={[src.level]} min={0} max={1} step={0.01} onValueChange={(v) => setMix(src.key, v[0])} />
                   <SignalMeter sourceKey={src.key} />

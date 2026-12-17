@@ -26,7 +26,7 @@ import { isTauri } from "@/core/platform";
 import type { IoAction, SpeakerId } from "@/core/types";
 import { sceneNow } from "@/core/clock";
 import { nextCueIsAuto } from "@/core/runtime";
-import { useShow } from "@/store/show";
+import { mixLevel, useShow } from "@/store/show";
 import { liveAudioSources, type MixSource } from "./mixer";
 import { isSpeakerId, SPEAKER_IDS, speakerLabel, speakerLevel, speakerMixKey } from "./speakers";
 import { dispatchIoAction, ioLog, useIo } from "./io";
@@ -475,7 +475,7 @@ function enforceSolo(sources: MixSource[]) {
   const playing = new Set(sources.map((s) => s.key));
   for (const [key, level] of soloTaken) {
     if (!soloed.size || keep.has(key) || !playing.has(key)) {
-      const now = useShow.getState().program.mix?.[key] ?? 1;
+      const now = mixLevel(key);
       // Changed by someone meanwhile: leave theirs.
       if (now <= EPS) setMix(key, level);
       soloTaken.delete(key);
@@ -911,7 +911,9 @@ export function startSurface(): () => void {
   const off = useSurface.subscribe(apply);
   // Levels changed elsewhere: lights follow at once, not on the next tick.
   const offMix = useShow.subscribe((s, p) => {
-    if (s.program.mix !== p.program.mix && last?.enabled) scheduleFeedback();
+    // A take changes levels too: they are kept per scene.
+    const scene = s.program.runtime?.scene.id !== p.program.runtime?.scene.id;
+    if ((s.program.mix !== p.program.mix || scene) && last?.enabled) scheduleFeedback();
   });
   apply();
   let alive = true;

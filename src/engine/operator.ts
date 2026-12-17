@@ -30,7 +30,7 @@ import { lightAnchorAfter, pageFollowsClock, type LightAnchor } from "@/core/sta
 import { clockStageLight, mirrorToStageLight, pollStageLightClock } from "./stageLight";
 import { previewLightsAllowed } from "./wallVideoLink";
 import { chaseSeed, chaseMusicOn, learnSoundLengths, musicAt, soundDuration } from "./musicChase";
-import { armLiveState, flushLiveState, loadLiveState, setPendingSource, startLiveStatePersistence, type PendingRecord } from "./persist";
+import { armLiveState, flushLiveState, loadLiveState, setFollowSource, setPendingSource, startLiveStatePersistence, type PendingRecord } from "./persist";
 import { warmSounds } from "./audio";
 import { mp4Duration } from "@/render/video/mp4";
 import { notePlayback, watchOperatorStalls } from "./playbackLog";
@@ -321,13 +321,31 @@ interface Follow {
   sceneAt: number;
   /** The cue that set it going: re-firing that cue replaces it. */
   cueId: string;
+  /** The cue it fires. */
+  index: number;
   run: () => void;
 }
 const follows: Record<Target, Follow[]> = { program: [], preview: [] };
 
+/** Drop everything still waiting: delayed actions and armed follow cues (a take, a seek, an agent's cancel). */
 export function cancelPending(target: Target) {
   pending[target] = [];
   follows[target] = [];
+}
+
+/**
+ * The operator's cancel (Esc, the counter's ✕): delayed actions only. Follow cues stay armed, so an
+ * automatic chain (the glow, then Goliath walks) cannot be stopped by a stray key without anyone seeing it.
+ */
+export function cancelDelayed(target: Target) {
+  const n = pending[target].length;
+  pending[target] = [];
+  if (n) ioLog("info", `Cancelled ${n} delayed action${n === 1 ? "" : "s"}${follows[target].length ? `; ${follows[target].length} follow cue${follows[target].length === 1 ? "" : "s"} still armed` : ""}`);
+}
+
+/** Follow cues armed on `target`, waiting for their moment. */
+export function followCount(target: Target) {
+  return follows[target].length;
 }
 
 /** Whether a wait is due at wall time `wall`; null when the run it waits on is gone (drop it). */
@@ -430,17 +448,22 @@ function armFollow(target: Target, rt: SceneRuntime, index: number, sceneAt: num
   const cue = rt.scene.cues[index];
   const next = rt.scene.cues[index + 1];
   if (!cue || next?.fire?.mode !== "follow") return;
-  const key = rt.key;
-  follows[target].push({
+  follows[target].push(makeFollow(target, rt.key, sceneAt + Math.max(0, next.fire.after) * 1000, cue.id, index + 1));
+}
+
+function makeFollow(target: Target, key: string, sceneAt: number, cueId: string, index: number): Follow {
+  return {
     runKey: key,
-    sceneAt: sceneAt + Math.max(0, next.fire.after) * 1000,
-    cueId: cue.id,
+    sceneAt,
+    cueId,
+    index,
     run: () => {
       // Only if the same run of the scene is still up and the follow hasn't fired some other way.
       const cur = rtFor(target);
-      if (cur?.key === key && !cur.fired?.includes(next.id)) fireCue(target, index + 1, true);
+      const next = cur?.scene.cues[index];
+      if (cur?.key === key && next && !cur.fired?.includes(next.id)) fireCue(target, index, true);
     },
-  });
+  };
 }
 
 /**
@@ -1202,7 +1225,15 @@ export async function restoreLiveState(): Promise<boolean> {
     }
     rearmed++;
   }
-  ioLog("info", `Resumed live state: ${p.runtime ? `${p.runtime.scene.name}, next cue ${p.runtime.cuePointer + 1}` : "standby"}${rearmed ? `, ${rearmed} delayed action(s) re-armed` : ""}`);
+  // Follow cues armed when the window went down come back too (an automatic chain must not stop on a reload).
+  let refollowed = 0;
+  for (const f of st!.follows ?? []) {
+    const next = rt?.scene.cues[f.index];
+    if (!rt || rt.key !== f.runKey || !next || rt.fired?.includes(next.id) || sceneNow(rt, t) - f.sceneAt > 2000) continue;
+    follows.program.push(makeFollow("program", f.runKey, f.sceneAt, f.cueId, f.index));
+    refollowed++;
+  }
+  ioLog("info", `Resumed live state: ${p.runtime ? `${p.runtime.scene.name}, next cue ${p.runtime.cuePointer + 1}` : "standby"}${rearmed ? `, ${rearmed} delayed action(s) re-armed` : ""}${refollowed ? `, ${refollowed} follow cue(s) re-armed` : ""}`);
   return true;
 }
 
@@ -1553,6 +1584,7 @@ export function startOperatorServices(): () => void {
 
   // Live-state persistence (crash / reload recovery) and show-control I/O.
   setPendingSource(() => pending.program.map((p) => ({ ...p })));
+  setFollowSource(() => follows.program.map(({ runKey, sceneAt, cueId, index }) => ({ runKey, sceneAt, cueId, index })));
   cleanups.push(startLiveStatePersistence());
   setIoActionHandler(runIoAction);
   cleanups.push(startIo());

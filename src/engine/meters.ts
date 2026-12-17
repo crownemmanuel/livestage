@@ -124,11 +124,14 @@ export function startMeters(): () => void {
   };
 }
 
-/** A source's level now (dBFS), or null when it is not metered (not playing, a <video> sound, no reading yet). */
-export function meterLevel(m: ReturnType<typeof useMeters.getState>, key: string): number | null {
+/**
+ * A source's level now (dBFS), or null when it is not metered (not playing, a <video> sound, no reading yet).
+ * maxAgeMs: how old a reading may be (a covered output window reads only about once a second).
+ */
+export function meterLevel(m: ReturnType<typeof useMeters.getState>, key: string, maxAgeMs = 600): number | null {
   const t = Date.now();
-  const a = t - m.hereAt < 600 ? m.here[key] : undefined;
-  const b = t - m.outputAt < 600 ? m.output[key] : undefined;
+  const a = t - m.hereAt < maxAgeMs ? m.here[key] : undefined;
+  const b = t - m.outputAt < maxAgeMs ? m.output[key] : undefined;
   if (a === undefined && b === undefined) return null;
   return Math.max(a ?? -120, b ?? -120);
 }

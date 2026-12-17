@@ -8,7 +8,7 @@
 // directly with type stripping. When a feature is added to the app, add or extend a command here
 // and its handler, then bump AGENT_SPEC_VERSION (see AGENTS.md).
 
-export const AGENT_SPEC_VERSION = 52;
+export const AGENT_SPEC_VERSION = 53;
 
 /** Default local port of the bridge between the MCP server and the operator window. */
 export const AGENT_PORT = 1431;
@@ -284,11 +284,12 @@ export const AGENT_COMMANDS = {
   mixer: {
     live: true,
     description:
-      "Live mixer: list every audio source sounding on the LIVE wall (cue sounds, video with its sound on) with its volume trim, or set one. The trim multiplies the designed volume (1 = as designed, 0 = silent), stays through takes and is saved in the show file as its sound levels (project/mix: the same keys), so it travels with packages and cloud sync and comes back the next time that source plays; reset = true puts every source back (and clears the saved levels). Without source/volume it only reads. `trims` is every saved level, playing or not. Each source's `signal` is its peak level right now in dBFS after its fader (what the Live audio panel's meter shows; -120 = silent, null = not metered: video on the platform <video> player, or no reading); reading it switches the meters on for a few seconds in the window that plays the sound. `speakers` = each surround speaker's level (left, right, back1, back2): it scales everything sent to that speaker (a sound action's speakers, an announcement, thunder), not sound on the main output; set one with source \"back1\" (or \"Back 1\", \"speaker:back1\") and volume; saved in project/mix as \"speaker:<id>\".",
+      "Live mixer: list every audio source sounding on the LIVE wall (cue sounds, video with its sound on) with its volume trim, or set one. The trim multiplies the designed volume (1 = as designed, 0 = silent) and is saved in the show file as its sound levels (project/mix), so it travels with packages and cloud sync. Levels are kept per scene: setting one saves it for the scene that is LIVE (key \"<sceneId>/<key>\"), and a sound carried into another scene glides (~1 s) to that scene's level, or to the show-wide level (the key alone) where the scene has none; scope \"show\" sets the show-wide level instead, and volume null drops the live scene's own level. Each source's `level` is what applies in the live scene and `sceneLevel` is true when that scene has its own. reset = true puts every source back in every scene (and clears the saved levels). Without source/volume it only reads. `trims` is every saved level, playing or not. Each source's `signal` is its peak level right now in dBFS after its fader (what the Live audio panel's meter shows; -120 = silent, null = not metered: video on the platform <video> player, or no reading); reading it switches the meters on for a few seconds in the window that plays the sound. `speakers` = each surround speaker's level (left, right, back1, back2): it scales everything sent to that speaker (a sound action's speakers, an announcement, thunder), not sound on the main output; set one with source \"back1\" (or \"Back 1\", \"speaker:back1\") and volume; saved in project/mix as \"speaker:<id>\".",
     params: args({
       source: str('Mixer key from the list ("sound:<assetId>" or a component id), a sound or component name, an asset id, or a speaker ("back1", "Back 1", "speaker:back1").'),
-      volume: num("Trim 0..1 for that source (1 = as designed)."),
-      reset: bool("Put every source back to its designed volume."),
+      volume: { type: ["number", "null"], description: "Trim 0..1 for that source (1 = as designed); null drops the live scene's own level (the show-wide one applies again)." },
+      scope: { type: "string", enum: ["scene", "show"], description: "scene (default): the level for the scene that is live; show: the show-wide level, used where a scene has none of its own. Speakers are always show-wide." },
+      reset: bool("Put every source back to its designed volume, in every scene."),
     }),
   },
   fader_controller: {

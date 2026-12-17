@@ -320,6 +320,7 @@ function BackgroundForm({ c, up }: { c: BackgroundComponent; up: Updater<Backgro
           <SliderField label="Vertical framing" value={c.anchorY ?? 0.5} min={0} max={1} step={0.01} onChange={(v) => up((x) => (x.anchorY = v))} />
           <SliderField label="Horizontal position" value={c.offsetX ?? 0} min={-0.25} max={0.25} step={0.001} onChange={(v) => up((x) => (x.offsetX = Math.abs(v) < 0.0005 ? undefined : v))} />
           <SliderField label="Opacity" value={c.opacity} min={0} max={1} step={0.01} onChange={(v) => up((x) => (x.opacity = v))} />
+          <SliderField label="Brightness" value={c.brightness ?? 1} min={0} max={2} step={0.05} onChange={(v) => up((x) => (x.brightness = v === 1 ? undefined : v))} />
           <SliderField label="Parallax" value={c.parallax ?? 0} min={0} max={0.08} step={0.001} onChange={(v) => up((x) => (x.parallax = v))} />
           <p className="-mt-1 pl-[104px] text-[10.5px] text-muted-foreground">2.5D depth with the scene's camera sway: the plate drifts a little, cut-out actors more.</p>
           <MediaFields m={c.media} set={(fn) => up((x) => fn(x.media))} />

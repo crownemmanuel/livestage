@@ -61,7 +61,7 @@ Open http://localhost:1430. **Open output** pops up a second browser window that
 - **Show control**: MIDI in/out (notes, CC, program change, MIDI Show Control) and OSC over UDP, with a Learn button, a monitor log, built-in `/sls/…` commands, MSC cue-following for the Hog 4, `Send MIDI / OSC` cue actions and **clip time markers** that send a message when playback passes a time. See [docs/SHOW_CONTROL.md](docs/SHOW_CONTROL.md).
 - **Smoother camera**: moves chain without a kink (Hermite blend carrying the current velocity), follow shots keep tracking the lion, a quintic "smooth" ease, hand-held sway, and 2.5D parallax on plates and cut-outs.
 - **New components**: titles (letter/word/typewriter/burn-in reveals), the family tree of names (grow, burn to a stump, blossom, fly as embers), map routes (glowing line over a map with zoom), Ken Burns on plates, reverse and speed-ramped video, snow, starfield, divine light, heat shimmer, window/torch lights, soft wipe and burn transitions, freeze and sound cues, effect-parameter cues.
-- **Show Mode**: a big GO with the next cue and its operator note always in view, a status bar (output health, saving, I/O counters, keys), bigger cue rows, `Shift+B` blackout, `Esc` cancels pending actions, `↑/↓` moves the preview.
+- **Show Mode**: a big GO with the next cue and its operator note always in view, a status bar (output health, saving, I/O counters, keys), bigger cue rows, `Shift+B` blackout, `Esc` cancels delayed actions (armed follow cues stay), `↑/↓` moves the preview.
 
 The right-hand panel always shows a banner saying what it controls:
 - **CONTROLLING LIVE OUTPUT** (red): the selected scene is on the wall.

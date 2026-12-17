@@ -222,10 +222,13 @@ const cueSounds = new Map<string, CueSound>();
 /** Mixer key of a cue sound (see ProgramState.mix). */
 export const soundMixKey = soundKey;
 
-/** The live mixer moved: glide each playing cue sound to its new level. */
-function applyMix() {
+/**
+ * The live mixer moved, or a new scene is live (levels are kept per scene): glide each playing cue sound to its
+ * level. `glide` is the time constant in seconds: a fader move follows the hand, a scene change eases over ~1 s.
+ */
+function applyMix(glide = 0.05) {
   const ac = audio();
-  for (const [key, s] of cueSounds) s.gain?.gain.setTargetAtTime(s.volume * mixLevel(soundMixKey(key)), ac.currentTime, 0.05);
+  for (const [key, s] of cueSounds) s.gain?.gain.setTargetAtTime(s.volume * mixLevel(soundMixKey(key)), ac.currentTime, glide);
 }
 
 /** A position past the end of a looping sound, wrapped back to where its loop starts. */
@@ -681,7 +684,9 @@ export function startProgramAudio(isHost: () => boolean): () => void {
     const changed = !!rebuilt && rebuilt !== prev.program.runtime?.rebuiltAt;
     if (changed && runKey === (prev.program.runtime?.key ?? null)) resync(s.program.runtime!);
     if (s.program.runtime !== prev.program.runtime) followClock(s.program.runtime, changed);
-    if (s.program.mix !== prev.program.mix) applyMix();
+    const sceneChanged = (s.program.runtime?.scene.id ?? null) !== (prev.program.runtime?.scene.id ?? null);
+    if (sceneChanged) applyMix(0.3);
+    else if (s.program.mix !== prev.program.mix) applyMix();
     const a = s.program.runtime?.strikes;
     if (a && a !== prev.program.runtime?.strikes) handleStrikes(a);
     const b = s.program.runtime?.sounds;

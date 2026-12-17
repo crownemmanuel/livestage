@@ -89,8 +89,12 @@ interface ShowStore {
   announce(a: { id: string; assetId: string; volume: number; speakers?: SpeakerId[] } | null): void;
   /** Put a show timer on screen over everything (null takes it off). */
   setTimerOverlay(o: { timerId: string; label: string } | null): void;
-  /** Live mixer: set one source's volume trim (0..1; null = back to as designed). See ProgramState.mix. */
-  setMix(key: string, level: number | null): void;
+  /**
+   * Live mixer: set one source's volume trim (0..1; null = back to what applies without it). See ProgramState.mix.
+   * A source key is saved for the scene that is live (`<sceneId>/<key>`); `opts.exact` (or a key that is already
+   * scene-scoped, or a speaker) sets that key as given, e.g. a show-wide level.
+   */
+  setMix(key: string, level: number | null, opts?: { exact?: boolean }): void;
   /** Bring a saved program back after a reload/crash; the scene clock keeps running from where it was. */
   restoreProgram(program: ProgramState, poses: ActorPoses): void;
   /** The live scene was edited and saved: push the new definition without restarting it. */
@@ -301,10 +305,18 @@ export const useShow = create<ShowStore>((set, get) => ({
     set({ program: { ...get().program, timerOverlay: o } });
   },
 
-  setMix(key, level) {
+  setMix(key, level, opts) {
     const { program } = get();
     const mix = { ...(program.mix ?? {}) };
-    if (level === null || Math.abs(level - 1) < 1e-4) delete mix[key];
+    const sceneId = program.runtime?.scene.id;
+    if (!opts?.exact && !isScopedMixKey(key) && sceneId) {
+      // This scene's own level. Kept even at 100% when the show-wide level differs, so the scene can undo a cut
+      // made elsewhere; dropped when it equals the show-wide one (nothing of its own left).
+      const k = sceneMixKey(sceneId, key);
+      const fallback = mix[key] ?? 1;
+      if (level === null || Math.abs(level - fallback) < 1e-4) delete mix[k];
+      else mix[k] = Math.min(1, Math.max(0, level));
+    } else if (level === null || Math.abs(level - 1) < 1e-4) delete mix[key];
     else mix[key] = Math.min(1, Math.max(0, level));
     set({ program: { ...program, mix } });
   },
@@ -321,8 +333,26 @@ export const useShow = create<ShowStore>((set, get) => ({
   },
 }));
 
-/** The live mixer's trim for an audio source (see ProgramState.mix); 1 when untouched. */
-export const mixLevel = (key: string) => useShow.getState().program.mix?.[key] ?? 1;
+/** Mixer key of a source's level in one scene (see ProgramState.mix). */
+export const sceneMixKey = (sceneId: string, key: string) => `${sceneId}/${key}`;
+
+/** A key that is already scene-scoped, or a surround speaker's (show-wide only): used as given. */
+export const isScopedMixKey = (key: string) => key.includes("/") || key.startsWith("speaker:");
+
+/** A source's trim while `sceneId` is live: that scene's own level, else the show-wide one, else 1. */
+export function mixLevelIn(mix: Record<string, number> | undefined, sceneId: string | null | undefined, key: string): number {
+  if (sceneId && !isScopedMixKey(key)) {
+    const own = mix?.[sceneMixKey(sceneId, key)];
+    if (own !== undefined) return own;
+  }
+  return mix?.[key] ?? 1;
+}
+
+/** The live mixer's trim for an audio source in the live scene (see ProgramState.mix); 1 when untouched. */
+export const mixLevel = (key: string) => {
+  const p = useShow.getState().program;
+  return mixLevelIn(p.mix, p.runtime?.scene.id, key);
+};
 
 export const runtimeFor = (target: Target) => {
   const s = useShow.getState();

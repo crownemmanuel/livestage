@@ -1036,12 +1036,16 @@ export const handlers: Record<AgentCommand, Handler> = {
   },
 
   async mixer(a) {
-    // The meters run only when asked: ask, and give the window that plays the sound a moment to read them.
+    // The meters run only when asked: ask, and wait for the window that plays the sound to read them. A covered
+    // output window runs its timers about once a second, so its first reading can take that long.
+    const askedAt = Date.now();
     requestMeters();
-    await new Promise((r) => setTimeout(r, 400));
-    if (a.reset) for (const k of Object.keys(S().program.mix ?? {})) S().setMix(k, null);
+    const metered = (m: ReturnType<typeof useMeters.getState>) =>
+      liveAudioSources().some((x) => (m.outputAt > askedAt && x.key in m.output) || (m.hereAt > askedAt && x.key in m.here));
+    for (let waited = 0; waited < 1500 && (waited < 150 || !metered(useMeters.getState())); waited += 50) await new Promise((r) => setTimeout(r, 50));
+    if (a.reset) for (const k of Object.keys(S().program.mix ?? {})) S().setMix(k, null, { exact: true });
     if (a.source !== undefined || a.volume !== undefined) {
-      if (typeof a.source !== "string" || typeof a.volume !== "number") throw new Error("Pass both source and volume (0..1) to set a trim.");
+      if (typeof a.source !== "string" || (typeof a.volume !== "number" && a.volume !== null)) throw new Error("Pass both source and volume (0..1, or null to drop the live scene's own level) to set a trim.");
       const want = a.source.toLowerCase();
       const playing = liveAudioSources();
       const asset = S().assets.find((x) => x.id === a.source || x.name.toLowerCase() === want);
@@ -1053,12 +1057,14 @@ export const handlers: Record<AgentCommand, Handler> = {
         playing.find((x) => x.key === a.source || x.name.toLowerCase() === want)?.key ??
         (a.source.startsWith("sound:") ? a.source : asset && asset.type === "audio" ? `sound:${asset.id}` : comp?.id);
       if (!key) throw new Error(`No audio source "${a.source}". Call mixer without arguments to list what is playing.`);
-      S().setMix(key, clamp(a.volume, 0, 1));
+      const level = a.volume === null ? null : clamp(a.volume as number, 0, 1);
+      S().setMix(key, level, { exact: a.scope === "show" });
     }
     const m = useMeters.getState();
     return {
-      sources: liveAudioSources().map((x) => ({ ...x, level: round(x.level, 2), signal: meterLevel(m, x.key) })),
+      sources: liveAudioSources().map((x) => ({ ...x, level: round(x.level, 2), signal: meterLevel(m, x.key, Date.now() - askedAt + 100) })),
       speakers: Object.fromEntries(SPEAKER_IDS.map((id) => [id, round(speakerLevel(id), 2)])),
+      scene: S().program.runtime ? brief(S().program.runtime!.scene) : null,
       trims: S().program.mix ?? {},
     };
   },

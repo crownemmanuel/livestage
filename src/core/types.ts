@@ -277,6 +277,8 @@ export interface BackgroundComponent extends ComponentBase {
   /** Horizontal position: slides the picture left (-) or right (+) by this share of the wall's width, same size. */
   offsetX?: number;
   opacity: number;
+  /** Picture brightness, 0..2 (1 = as the file is): 0.5 halves the picture signal, as on a clip actor (match a plate to its actor). */
+  brightness?: number;
   /** Crossfade / relight duration when this background is activated. */
   transitionDuration: number;
   /** Slow pan/zoom (Ken Burns) starting when the background is activated. */
@@ -1378,8 +1380,10 @@ export interface ProgramState {
   /**
    * Live mixer: the operator's volume trim per audio source, multiplied into the designed volume
    * (1 = as designed, 0 = silent). Keys: `sound:<assetId>` for cue sounds, a component id for the sound
-   * of a video layer, video background or video actor. Show-wide, so it survives takes and reloads. A copy of
-   * the show file's `Project.mix`, kept in step with it by the operator window (`engine/operator.ts`).
+   * of a video layer, video background or video actor. A key alone is the show-wide level; `<sceneId>/<key>`
+   * is that source's level while that scene is live, and wins over the show-wide one there (`mixLevel`,
+   * store/show.ts). Surround speakers (`speaker:<id>`) are show-wide only. It survives takes and reloads. A copy
+   * of the show file's `Project.mix`, kept in step with it by the operator window (`engine/operator.ts`).
    */
   mix?: Record<string, number>;
 }

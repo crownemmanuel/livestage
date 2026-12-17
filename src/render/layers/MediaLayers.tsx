@@ -390,7 +390,7 @@ export function MediaBackground({ comp }: { comp: BackgroundComponent }) {
     if (!mesh.visible || !tex) return;
     setMap(mat, tex);
     mat.uniforms.opacity.value = comp.opacity * (isCur ? k : 1);
-    mat.uniforms.grade.value.copy(frame.mediaGrade);
+    mat.uniforms.grade.value.copy(frame.mediaGrade).multiplyScalar(Math.pow(Math.max(0, comp.brightness ?? 1), 2.2));
     const cw = 1 - comp.crop.left - comp.crop.right;
     const ch = 1 - comp.crop.top - comp.crop.bottom;
     const aspect = (texAspect(tex, (video as VideoHandle | null)?.video ?? null) * cw) / Math.max(0.01, ch);

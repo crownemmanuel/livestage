@@ -44,6 +44,7 @@ import {
   VolumeX,
   CircleHelp,
   Projector,
+  Link2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -53,7 +54,7 @@ import { clamp, now, sceneNow } from "@/core/clock";
 import { nextCueIsAuto } from "@/core/runtime";
 import type { CueAction, TransitionKind, TransitionSpec } from "@/core/types";
 import { describeMessage, useIo } from "@/engine/io";
-import { cancelPending, cueControl, pendingCount, pickTakeFrom, takeLive, takeScene, useTakeFrom } from "@/engine/operator";
+import { cancelDelayed, cueControl, followCount, pendingCount, pickTakeFrom, takeLive, takeScene, useTakeFrom } from "@/engine/operator";
 import { StageView } from "@/render/StageView";
 import { selectedScene, useProject } from "@/store/project";
 import { useShow, type Target } from "@/store/show";
@@ -272,19 +273,30 @@ function HeldBadge() {
   );
 }
 
-/** Delayed actions still waiting on the live wall, with a cancel; nothing when there are none. */
+/**
+ * What is still waiting on the live wall: delayed actions, with a cancel, and armed follow cues (shown, never
+ * cancelled from here: Esc and the ✕ leave them alone). Nothing when there are none.
+ */
 function LiveNextCue() {
   const standby = useShow((s) => s.program.standby);
   const pend = pendingCount("program");
+  const fol = followCount("program");
   useTick(500);
-  if (standby || pend === 0) return null;
+  if (standby || (pend === 0 && fol === 0)) return null;
   return (
     <div className="mt-2 flex items-center gap-2 text-[12.5px]">
       {pend > 0 && (
-        <Tip label="Delayed actions still waiting to fire. Click (or Esc) to cancel them.">
-          <button className="flex items-center gap-1 rounded-full bg-armed/15 px-2 py-0.5 text-[11.5px] font-semibold text-armed" onClick={() => cancelPending("program")}>
+        <Tip label="Delayed actions still waiting to fire. Click (or Esc) to cancel them. Follow cues stay armed.">
+          <button className="flex items-center gap-1 rounded-full bg-armed/15 px-2 py-0.5 text-[11.5px] font-semibold text-armed" onClick={() => cancelDelayed("program")}>
             <Loader2 className="size-3 animate-spin" /> {pend} <X className="size-3" />
           </button>
+        </Tip>
+      )}
+      {fol > 0 && (
+        <Tip label="A follow cue is armed and will fire by itself. Esc does not cancel it; GO or Fire now fires it early.">
+          <span className="flex items-center gap-1 rounded-full bg-armed/15 px-2 py-0.5 text-[11.5px] font-semibold text-armed">
+            <Link2 className="size-3" /> AUTO next
+          </span>
         </Tip>
       )}
     </div>
@@ -749,7 +761,7 @@ function StatusBar() {
             <b>⌘ ↵</b> <span>Take the preview live</span>
             <b>⇧ B</b> <span>Blackout on / off</span>
             <b>P</b> <span>Hold / resume the selected scene (the live wall when it is live)</span>
-            <b>Esc</b> <span>Cancel waiting delayed actions</span>
+            <b>Esc</b> <span>Cancel waiting delayed actions (follow cues stay armed)</span>
             <b>↑ ↓</b> <span>Previous / next scene in the preview</span>
           </span>
         }

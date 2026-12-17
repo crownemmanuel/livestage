@@ -5,7 +5,7 @@ import { clipStateAt } from "@/core/clipActor";
 import { videoAudioFade } from "@/core/runtime";
 import { sceneNow } from "@/core/clock";
 import type { Asset, AudioRole, SceneComponent, SceneRuntime } from "@/core/types";
-import { useShow } from "@/store/show";
+import { mixLevelIn, sceneMixKey, useShow } from "@/store/show";
 import { playingCueSounds, soundMixKey } from "./audio";
 
 export interface MixSource {
@@ -16,8 +16,10 @@ export interface MixSource {
   /** Cue sounds: music, voice, ambience or effect (the asset's `audioRole`, or guessed from its name). */
   role?: AudioRole | null;
   name: string;
-  /** The operator's trim, 0..1 (1 = as designed). */
+  /** The operator's trim in the live scene, 0..1 (1 = as designed). */
   level: number;
+  /** The live scene has a level of its own for it (else the show-wide level applies). */
+  sceneLevel?: boolean;
   /** The volume the show file gives it (before the trim). */
   designed: number;
 }
@@ -64,18 +66,18 @@ function mediaSource(c: SceneComponent, rt: SceneRuntime, assets: Asset[], t: nu
 export function liveAudioSources(): MixSource[] {
   const s = useShow.getState();
   const mix = s.program.mix ?? {};
+  const rt = s.program.runtime;
   const out: MixSource[] = [];
   for (const assetId of hostSounds()) {
     const key = soundMixKey(assetId);
     const asset = s.assets.find((a) => a.id === assetId);
-    out.push({ key, kind: "sound", role: audioRoleOf(asset), name: asset?.name ?? assetId, level: mix[key] ?? 1, designed: 1 });
+    out.push({ key, kind: "sound", role: audioRoleOf(asset), name: asset?.name ?? assetId, level: mixLevelIn(mix, rt?.scene.id, key), designed: 1, ...(rt && mix[sceneMixKey(rt.scene.id, key)] !== undefined ? { sceneLevel: true } : {}) });
   }
-  const rt = s.program.runtime;
   if (rt) {
     const t = sceneNow(rt);
     for (const c of rt.scene.components) {
       const m = mediaSource(c, rt, s.assets, t);
-      if (m && videoAudioFade(rt, m.key, t) > 0) out.push({ ...m, level: mix[m.key] ?? 1 });
+      if (m && videoAudioFade(rt, m.key, t) > 0) out.push({ ...m, level: mixLevelIn(mix, rt.scene.id, m.key), ...(mix[sceneMixKey(rt.scene.id, m.key)] !== undefined ? { sceneLevel: true } : {}) });
     }
   }
   return out;

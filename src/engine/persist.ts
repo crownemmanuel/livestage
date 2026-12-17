@@ -19,12 +19,23 @@ export interface PendingRecord {
   sceneAt?: number;
 }
 
+/** A follow cue armed on the live wall: cue `index` of run `runKey` fires when its clock reaches `sceneAt` (ms). */
+export interface FollowRecord {
+  runKey: string;
+  sceneAt: number;
+  /** The cue that armed it. */
+  cueId: string;
+  index: number;
+}
+
 export interface LiveState {
   version: 1;
   savedAt: number;
   program: ProgramState;
   poses: ActorPoses;
   pending: PendingRecord[];
+  /** Absent in states saved before follow cues were kept. */
+  follows?: FollowRecord[];
 }
 
 /** Older than this and the saved state is history, not a show in progress. */
@@ -33,6 +44,7 @@ const MAX_AGE_MS = 12 * 3600 * 1000;
 let timer: ReturnType<typeof setTimeout> | null = null;
 let lastWritten = "";
 let pendingSource: () => PendingRecord[] = () => [];
+let followSource: () => FollowRecord[] = () => [];
 /** Nothing is written until the start-up restore has run, so a fresh window never overwrites the saved show. */
 let armed = false;
 
@@ -44,10 +56,14 @@ export function setPendingSource(fn: () => PendingRecord[]) {
   pendingSource = fn;
 }
 
+export function setFollowSource(fn: () => FollowRecord[]) {
+  followSource = fn;
+}
+
 function snapshot(): LiveState {
   const s = useShow.getState();
   const program: ProgramState = { ...s.program, transition: null };
-  return { version: 1, savedAt: now(), program, poses: s.programPoses, pending: pendingSource().filter((p) => p.target === "program") };
+  return { version: 1, savedAt: now(), program, poses: s.programPoses, pending: pendingSource().filter((p) => p.target === "program"), follows: followSource() };
 }
 
 export function flushLiveState(): Promise<void> {
