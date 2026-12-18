@@ -44,6 +44,7 @@ import { DANTE_WDM_STEPS, danteAsioOnly, getAudioRoute, nativeOutputs, setAudioR
 import { cardLayout, getSpeakerSetup, isSpeakerId, nativeCards, otherDevicesSupported, setSpeakerSetup, SPEAKER_IDS, SPEAKERS, speakerLevel, speakerMixKey, speakerStates, testSpeaker, type SpeakerMap } from "@/engine/speakers";
 import { cancelPending, cueControl, pendingCount, playAnnouncement, previewAtStep, previewAtTime, runCue, runTimer, stopAnnouncement, takeScene } from "@/engine/operator";
 import { layoutScene } from "@/engine/timeline";
+import { setPreshowGap, startPreshowCheck, stopPreshowCheck, usePreshowCheck } from "@/engine/preshowCheck";
 import { requestSnap } from "@/render/snap";
 import { useProject } from "@/store/project";
 import { useShow, type Target } from "@/store/show";
@@ -1003,6 +1004,24 @@ export const handlers: Record<AgentCommand, Handler> = {
   standby(a) {
     S().setStandby(!!a.on);
     return { standby: S().program.standby };
+  },
+
+  async preshow_check(a) {
+    if (typeof a.gap === "number") setPreshowGap(a.gap);
+    if (a.op === "start") await startPreshowCheck({ fromSceneId: a.scene != null ? sceneOf(a.scene).id : null });
+    else if (a.op === "stop") stopPreshowCheck();
+    const c = usePreshowCheck.getState();
+    return {
+      on: c.on,
+      status: c.status,
+      gap: c.gap,
+      nextIn: c.nextAt != null ? round(Math.max(0, (c.nextAt - now()) / 1000), 1) : null,
+      live: brief(S().program.runtime?.scene),
+      presses: c.presses,
+      issues: c.issues,
+      startedAt: c.startedAt ? new Date(c.startedAt).toISOString() : null,
+      finishedAt: c.finishedAt ? new Date(c.finishedAt).toISOString() : null,
+    };
   },
 
   cancel_pending(a) {

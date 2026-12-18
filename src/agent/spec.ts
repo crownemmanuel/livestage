@@ -8,7 +8,7 @@
 // directly with type stripping. When a feature is added to the app, add or extend a command here
 // and its handler, then bump AGENT_SPEC_VERSION (see AGENTS.md).
 
-export const AGENT_SPEC_VERSION = 53;
+export const AGENT_SPEC_VERSION = 54;
 
 /** Default local port of the bridge between the MCP server and the operator window. */
 export const AGENT_PORT = 1431;
@@ -259,6 +259,16 @@ export const AGENT_COMMANDS = {
     live: true,
     description: "Put the LIVE wall on the standby title card (or take it off).",
     params: args({ on: bool("true = standby.") }, ["on"]),
+  },
+  preshow_check: {
+    live: true,
+    description:
+      "Pre-show check (More → Pre-show check… in the app): the whole show plays itself on the LIVE wall, top to bottom, sending lights, sound and mics their cues as in the show. Automatic cues (time, follow, video marker) fire by themselves; each GO cue is pressed once what the cues before it started has played out (clips, non-looping videos, voice and effect sounds, camera moves, the transition in; not loops, music or ambience beds) plus `gap` seconds, and a finished scene hands over to the next in running order the same way. An automatic cue that has not fired well after its planned moment is pressed with GO and reported. Ends after the last scene (left on the wall). op start (from the top, the pre-show scene included, or from `scene`), stop (the wall stays where it is), status (default). Returns on, status, seconds to the next GO / TAKE, issues (cues that never fired, automatic cues it had to press) and presses.",
+    params: args({
+      op: oneOf(["status", "start", "stop"], "What to do. Default status."),
+      gap: num("Seconds between the end of what plays and the next GO / TAKE (default 3; remembered on this computer)."),
+      scene: sceneRef,
+    }),
   },
   cancel_pending: {
     description: "Cancel delayed actions and follow cues still waiting to fire.",

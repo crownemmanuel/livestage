@@ -8,6 +8,7 @@ import {
   FileDown,
   FileUp,
   History,
+  ListChecks,
   Loader2,
   MonitorCog,
   MonitorPlay,
@@ -38,6 +39,7 @@ import { OutputSettingsDialog } from "./OutputSettings";
 import { SettingsDialog } from "./io/IoDialog";
 import { ShowPackageDialog, startPackageExport, startPackageImport, startShowFileImport } from "./ShowPackage";
 import { CloudSyncDialog } from "./CloudSync";
+import { PreshowCheckBanner, PreshowCheckDialog } from "./PreshowCheck";
 import { getErrors, onErrors } from "./ErrorBoundary";
 import { RoundToggle, Tip, ToolbarButton } from "./kit";
 import { now } from "@/core/clock";
@@ -64,6 +66,7 @@ export function TopBar() {
   const [settings, setSettings] = useState(false);
   const [io, setIo] = useState(false);
   const [cloud, setCloud] = useState(false);
+  const [check, setCheck] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [errCount, setErrCount] = useState(() => getErrors().length);
   useEffect(() => onErrors(() => setErrCount(getErrors().length)), []);
@@ -96,6 +99,7 @@ export function TopBar() {
           </Tip>
         )}
         <RestoredBadge />
+        <PreshowCheckBanner />
         {outputLost && (
           <span className="flex items-center gap-1.5 rounded-full bg-destructive px-2.5 py-1 text-[12px] font-semibold text-white">
             <AlertTriangle className="size-3.5" /> Output lost, reopening
@@ -143,6 +147,10 @@ export function TopBar() {
             </DropdownMenuItem>
             <DropdownMenuItem onClick={() => setCloud(true)}>
               <Cloud /> Cloud sync…
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => setCheck(true)}>
+              <ListChecks /> Pre-show check…
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
@@ -194,6 +202,7 @@ export function TopBar() {
       <ShowPackageDialog />
       <CloudSyncDialog open={cloud} onOpenChange={setCloud} />
       <UpdateDialog />
+      <PreshowCheckDialog open={check} onOpenChange={setCheck} />
       <Dialog open={confirmReset} onOpenChange={setConfirmReset}>
         <DialogContent>
           <DialogHeader>

@@ -128,6 +128,8 @@ if (status.error) {
   ok("wall_video", typeof wv.json?.on === "boolean", wv.error ?? `wall video ${wv.json?.on ? `${wv.json.state}, ${wv.json.viewers} viewers` : "off"}`);
   const net = await call("network_peers");
   ok("network_peers", typeof net.json?.running === "boolean" && Array.isArray(net.json?.peers), net.error ?? `${net.json?.running ? `ctl ${net.json.ctl}` : "not running"}, ${net.json?.peers?.length ?? 0} peers`);
+  const pc = await call("preshow_check", { op: "status" });
+  ok("preshow_check status", !pc.error && typeof pc.json?.on === "boolean", pc.error ?? `${pc.json.on ? "running" : "off"}, gap ${pc.json.gap} s`);
   const sl = await call("stagelight_status");
   ok("StageLight timecode status", typeof sl.json?.timecode?.available === "boolean" && Array.isArray(sl.json.timecode.pages));
   ok("stagelight_status", typeof sl.json?.enabled === "boolean", sl.error ?? `link ${sl.json?.enabled ? `${sl.json.host}:${sl.json.port}, ${sl.json.reach}` : "off"}`);
