@@ -63,6 +63,8 @@ import { FramingBar, FramingOverlay, Timeline } from "../PreviewTools";
 import { SceneList, useSceneCodes } from "../SceneList";
 import { FireIcon, fireLabel } from "../builder/FireField";
 import { InfoTip, Splitter, Tip, usePaneWidths } from "../kit";
+import { CueBadgeTile, DESTINATION_ICON } from "../CueBadge";
+import { cueKind, cueKindLabel, sendDestination } from "@/core/cueKind";
 import { ControlPanel, useControlTarget } from "./ControlPanel";
 import { MediaPanel, useSceneMediaDrop } from "./MediaPanel";
 import { MixerPanel } from "./MixerPanel";
@@ -513,10 +515,11 @@ function ActionIcons({ actions }: { actions: CueAction[] }) {
     <span className="flex flex-wrap items-center gap-1">
       {actions.map((a, i) => {
         // An action type this build does not know (a newer show file, a hand edit) gets a ? instead of breaking the list.
-        const I = ACTION_ICON[a.type] ?? CircleHelp;
+        // Sends show where they go (lights, mics, MIDI / OSC), in the off-wall colour.
+        const I = a.type === "send" ? DESTINATION_ICON[sendDestination(a)] : (ACTION_ICON[a.type] ?? CircleHelp);
         return (
           <Tip key={i} label={describeAction(a)}>
-            <span className="relative grid size-6 place-items-center rounded bg-accent/70 text-muted-foreground">
+            <span className={cn("relative grid size-6 place-items-center rounded", a.type === "send" ? "bg-offwall/15 text-offwall" : "bg-accent/70 text-muted-foreground")}>
               <I className="size-3.5" />
               {a.delay > 0 && <span className="absolute -right-1 -top-1 rounded-sm bg-armed px-0.5 font-key text-[9px] font-bold leading-[11px] text-black">+{+a.delay.toFixed(1)}</span>}
             </span>
@@ -613,13 +616,14 @@ function CueList() {
               const isPicked = i === pickedIndex;
               // Keyed by cue, not button: after the first click the same spot shows the "go back" button.
               const fire = () => firstPress(`fire:${target}:${c.id}`) && cueControl.fire(target, i);
+              const kind = cueKind(c);
               return (
                 <li
                   key={c.id}
                   data-take-from-keep={live ? undefined : ""}
                   className={cn(
                     "group relative flex items-center gap-3 overflow-hidden rounded-lg border py-2 pl-3 pr-2 transition-colors",
-                    next ? (live ? "border-live/60 bg-live/[0.08]" : "border-preview/60 bg-preview/[0.07]") : "border-border bg-card/60 hover:bg-card",
+                    next ? (live ? "border-live/60 bg-live/[0.08]" : "border-preview/60 bg-preview/[0.07]") : kind.externalOnly ? "border-dashed border-offwall/45 bg-card/60 hover:bg-card" : "border-border bg-card/60 hover:bg-card",
                     !live && "cursor-pointer",
                     isPicked && "border-live bg-live/[0.12] ring-2 ring-live ring-inset",
                   )}
@@ -630,6 +634,7 @@ function CueList() {
                 >
                   {next && <span className={cn("absolute inset-y-0 left-0 w-1", live ? "bg-live" : "bg-preview")} />}
                   <span className={cn("w-7 shrink-0 text-right font-key text-[20px] font-bold leading-none tabular", next ? (live ? "text-live" : "text-preview") : "text-muted-foreground/70", done && !isPicked && "opacity-45", isPicked && "text-live")}>{i + 1}</span>
+                  {kind.badge && <CueBadgeTile kind={kind} className={cn(done && !isPicked && "opacity-45")} />}
                   {/* A passed cue is dimmed but its button is not: it goes back to it. */}
                   <div className={cn("min-w-0 flex-1", done && !isPicked && "opacity-45")}>
                     <div className="flex items-center gap-2">
@@ -647,6 +652,7 @@ function CueList() {
                         <FireIcon cue={c} /> fires {fireLabel(c, i, rt.scene)}
                       </div>
                     )}
+                    {kind.externalOnly && <div className="mt-0.5 text-[11.5px] font-semibold text-offwall">{cueKindLabel(kind, true)}</div>}
                     {c.notes && <div className="mt-0.5 line-clamp-2 text-[12.5px] leading-snug text-armed/85">{c.notes}</div>}
                     <div className="mt-1">
                       <ActionIcons actions={c.actions} />

@@ -174,6 +174,14 @@ if (status.error) {
       ok("cue_add refuses a StageLight trigger without a name", !!(await call("cue_add", { scene: id, cue: { name: "Bad", actions: [{ type: "send", message: { type: "stagelight", op: "trigger" } }] } })).error);
       const slUpd = await call("cue_update", { scene: id, cue: "Lights", patch: { actions: [{ type: "send", message: { type: "stagelight", op: "trigger", name: "check.trigger" } }] } });
       ok("cue_update StageLight action", !slUpd.error, slUpd.error ?? "");
+      const kinds = (await call("get_scene", { scene: id })).json?.cueKinds ?? [];
+      const kindOf = (n: string) => kinds.find((k: any) => k.name === n);
+      ok("cue badge: lights-only cue", kindOf("Lights")?.badge === "lights" && kindOf("Lights")?.does?.externalOnly === true, JSON.stringify(kindOf("Lights")));
+      ok("cue badge: wall cue has none", kindOf("Show title") && !kindOf("Show title").badge, JSON.stringify(kindOf("Show title")));
+      const bdg = await call("cue_update", { scene: id, cue: "Show title", patch: { badge: "warning" } });
+      const bdgBack = await call("cue_update", { scene: id, cue: "Show title", patch: { badge: null } });
+      ok("cue_update badge set and cleared", !bdg.error && !bdgBack.error && !(await call("get", { path: `project/scenes/${id}/cues/${cue.json?.id}/badge` })).json, bdg.error ?? bdgBack.error ?? "");
+      ok("cue_update refuses an unknown badge", !!(await call("cue_update", { scene: id, cue: "Show title", patch: { badge: "sparkles" } })).error);
       const vid = await call("component_add", { scene: id, kind: "video", name: "Clip" });
       const mk = await call("markers", { scene: id, op: "upsert", media: "Clip", marker: { name: "Leap", at: 1.8, message: { type: "stagelight", op: "trigger", name: "lion.leap" } } });
       ok("markers upsert StageLight send", mk.json?.added === true && /lion\.leap/.test(mk.json?.marker?.does ?? ""), vid.error ?? mk.error ?? "");

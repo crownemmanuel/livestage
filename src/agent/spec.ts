@@ -8,7 +8,7 @@
 // directly with type stripping. When a feature is added to the app, add or extend a command here
 // and its handler, then bump AGENT_SPEC_VERSION (see AGENTS.md).
 
-export const AGENT_SPEC_VERSION = 54;
+export const AGENT_SPEC_VERSION = 55;
 
 /** Default local port of the bridge between the MCP server and the operator window. */
 export const AGENT_PORT = 1431;
@@ -74,7 +74,7 @@ export const AGENT_COMMANDS = {
   },
   get_scene: {
     readOnly: true,
-    description: "One scene as stored (components, cues, camera shots, stage markers, transition, look). Thumbnails are left out.",
+    description: "One scene as stored (components, cues, camera shots, stage markers, transition, look), plus cueKinds: per cue what it changes (does: wall, sound, sends to lights / mics / signal, externalOnly) and the badge the cue lists show. Thumbnails are left out.",
     params: args({ scene: sceneRef }, ["scene"]),
   },
   timeline: {
@@ -527,7 +527,7 @@ export const AGENT_COMMANDS = {
   },
   cue_add: {
     description:
-      'Add a cue to a scene. A cue is {name, notes, actions: CueAction[], fire?, hold? (planned seconds from the previous cue to this manual GO)}; fire = {mode: "go"} (default) | {mode: "time", at} | {mode: "follow", after} | {mode: "video"} (fired by a media marker with cueId). Action types: schema topic cueActions. Lighting is type "send" with a message: {type: "send", message: {type: "stagelight", op: "goCue", page: "Act 1", cue: "4"}, delay: 0} or a Hog message.',
+      'Add a cue to a scene. A cue is {name, notes, actions: CueAction[], fire?, hold? (planned seconds from the previous cue to this manual GO), badge?}; badge = the big badge in the cue lists (absent = automatic from the actions: lights / mics / signal for a cue that only sends; or lights | mics | signal | sound | note | warning | none); fire = {mode: "go"} (default) | {mode: "time", at} | {mode: "follow", after} | {mode: "video"} (fired by a media marker with cueId). Action types: schema topic cueActions. Lighting is type "send" with a message: {type: "send", message: {type: "stagelight", op: "goCue", page: "Act 1", cue: "4"}, delay: 0} or a Hog message.',
     params: args(
       {
         scene: sceneRef,
@@ -539,7 +539,7 @@ export const AGENT_COMMANDS = {
   },
   cue_update: {
     description: "Change a cue by deep merge (actions are replaced as a whole when given: to edit or remove one action, get_scene, change the list, send it back).",
-    params: args({ scene: sceneRef, cue: cueRef, patch: obj("Fields to merge: name, notes, actions, fire, hold (GO cues: planned seconds after the cue before, for the timeline and music recall. null resets to automatic).") }, ["scene", "cue", "patch"]),
+    params: args({ scene: sceneRef, cue: cueRef, patch: obj("Fields to merge: name, notes, actions, fire, hold (GO cues: planned seconds after the cue before, for the timeline and music recall. null resets to automatic), badge (lights | mics | signal | sound | note | warning | none; null = automatic from the actions).") }, ["scene", "cue", "patch"]),
   },
   cue_remove: {
     destructive: true,

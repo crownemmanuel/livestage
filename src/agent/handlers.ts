@@ -2,6 +2,7 @@
 // spec.ts (TypeScript enforces it), so a new command cannot ship without an implementation.
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { CUE_BADGES, cueKind, cueKindLabel } from "@/core/cueKind";
 import { clearPlaybackLog, playbackLog } from "@/engine/playbackLog";
 import { codecsAvailable } from "@/render/layers/video";
 import { codecPlayerCount, codecRefusals } from "@/render/video/codecVideo";
@@ -122,7 +123,12 @@ function editScene(sceneId: string, fn: (s: Scene, p: Project) => void) {
 
 const brief = (s: Scene | null | undefined) => (s ? { id: s.id, code: sceneCodes(P().project).get(s.id) ?? String(s.number), name: s.name } : null);
 const round = (n: number, d = 2) => Math.round(n * 10 ** d) / 10 ** d;
-const cueBrief = (c: Cue | undefined, i: number) => (c ? { index: i, id: c.id, name: c.name, notes: c.notes || undefined, fire: c.fire ?? { mode: "go" }, hold: c.hold, actions: c.actions.length } : null);
+const cueBrief = (c: Cue | undefined, i: number) => (c ? { index: i, id: c.id, name: c.name, notes: c.notes || undefined, fire: c.fire ?? { mode: "go" }, hold: c.hold, actions: c.actions.length, ...cueKindBrief(c) } : null);
+/** What the cue changes (the badge the cue lists show): wall / sound / sends, and the badge when one is shown. */
+function cueKindBrief(c: Cue) {
+  const k = cueKind(c);
+  return { does: { wall: k.wall, sound: k.sound, sends: k.sends, externalOnly: k.externalOnly, summary: cueKindLabel(k) }, badge: k.badge ?? undefined, badgeSet: c.badge };
+}
 /** The cue the operator picked for TAKE to start this scene from (Show mode), or null: from the top. */
 function previewTakeFrom(scene: Scene) {
   const i = ops.takeFromIndex(scene.id);
@@ -217,6 +223,9 @@ function normalizeCue(c: Args, base?: Cue): Cue {
   if (cue.hold === null) delete cue.hold;
   if (cue.hold !== undefined && (!Number.isFinite(cue.hold) || cue.hold < 0)) throw new Error("hold must be nonnegative seconds or null for automatic timing");
   cue.id ||= uid("cue");
+  // badge: null or "auto" = automatic (the field goes); anything else must be a known badge.
+  if (cue.badge === null || cue.badge === "auto" || cue.badge === "") delete cue.badge;
+  else if (cue.badge !== undefined && !CUE_BADGES.includes(cue.badge)) throw new Error(`badge must be one of ${CUE_BADGES.join(", ")} (or null / "auto" for automatic)`);
   return cue as Cue;
 }
 
@@ -236,7 +245,7 @@ function runtimeSummary(target: Target, rt: SceneRuntime) {
     cuePointer: rt.cuePointer,
     nextCue: cueBrief(sc.cues[rt.cuePointer], rt.cuePointer),
     nextCueAuto: runtime.nextCueIsAuto(rt, t / 1000),
-    cues: sc.cues.map((c, i) => ({ index: i, id: c.id, name: c.name, fired: fired.has(c.id), fire: c.fire ?? { mode: "go" } })),
+    cues: sc.cues.map((c, i) => ({ index: i, id: c.id, name: c.name, fired: fired.has(c.id), fire: c.fire ?? { mode: "go" }, ...cueKindBrief(c) })),
     background: rt.background.current ? { id: rt.background.current, name: sc.components.find((c) => c.id === rt.background.current)?.name } : null,
     layers: Object.entries(rt.layers).map(([id, l]) => ({ id, name: sc.components.find((c) => c.id === id)?.name, visible: l.visible })),
     effects: Object.entries(rt.effects).map(([id, e]) => {
@@ -320,6 +329,7 @@ function schemaDoc(topic: string) {
       musicChase: "Set scene.chaseMusic=true to recall music and ambience on manual jumps. The project/chaseMusic master defaults on and false disables every scene. GO hold in seconds overrides learned project/cueTimings, then the timeline estimates. No chase during an ordinary run. music_at reports the plan and both switches.",
       bridge: 'bridge: the LiveStage Bridge projector behind the set. op "image" puts assetId (an image or video asset, 16:9; a video plays once from the cue\'s moment and holds its last frame, or loops with loop: true) up, "black" fades it to black, "scene" goes back to the scene\'s own picture (project/scenes/<id>/bridgeImage); fade in seconds. Without one the bridge follows the scene: its bridgeImage once it is up, black under a transition video, through a fade to black, in blackout and standby (bridge_status).',
       sound: 'sound: keepPlaying = carry on into the next scene (default: fades out on the next take), at the level it was at (volume, levels, mixer trim); a scene with stopCarriedSounds: true fades such carried sounds out when it is taken. A sound action for a file that is still playing, carried in from an earlier scene (or chased in), does not restart it: it carries on where it is and glides to the new volume and levels over its fadeIn, or 2 s without one (trimStart, loop and speakers stay as they were). loop = start again from the top until faded out (a music bed). fadeOthers = fade other audio out as it starts: {which: "all", fade: 3} (every other cue sound and every video\'s sound on the wall) or {which: ["sound:<assetId>", "<componentId>"], fade: seconds} (mixer keys); add delay: seconds to hold them before their fade starts; null leaves other audio alone. audio.fade = fade audio out at that moment without starting anything: {type: "audio.fade", which: ["sound:<assetId>"] | "all", fade: seconds} (where a music bed stops). fadeIn = seconds this sound fades in from silence. trimStart = seconds cut off the top of the file (it starts that far in; a loop goes back there; the Build timeline\'s left edge drags it, moving the start by as much so the rest stays in place). levels = [{at, level, fade}] level changes as it plays (at: seconds after it starts, level: share of its volume, 0.6 = 40% down, fade: seconds to glide), e.g. a duck under a live voice; they carry into the next scene with the sound. fadeOut = seconds it fades out over before its file ends (a fade that stops it earlier is an audio.fade or another sound\'s fadeOthers). A crossfade: {fadeIn: 2, fadeOthers: {which: [...], fade: 2, delay: 1}}. speakers = surround speakers it plays on instead of the main output: any of ["left", "right", "back1", "back2"] (absent = main output; left + right together = stereo, one alone = mono; which sound card each one is: the speakers command). pans = moves to other speakers as it plays, timed from its start: [{at, speakers, fade}] (at: seconds after it starts, speakers: where it goes, [] = main output, fade: seconds of crossfade; it stays there until the next move), e.g. a crowd from back2 to back1: speakers: ["back2"], pans: [{at: 8, speakers: ["back1"], fade: 10}]. sound.move = move a sound that is playing now (this scene\'s or carried in) to other speakers over fade seconds, at its level, without restarting it: {type: "sound.move", assetId, speakers: [] (main) | [...], fade} (the operator\'s GO that brings the crowd into the house).',
+      badge: `Cue.badge (optional): the big badge in the cue lists. Absent = automatic: a cue whose actions only send (no wall, no sound action) gets one per destination: lights (StageLight or Hog), mics (StageMics), signal (MIDI / MSC / OSC). Set it when that reads wrong: one of ${CUE_BADGES.join(", ")} ("none" hides it); null or "auto" goes back to automatic. get_scene and get_runtime list each cue's does {wall, sound, sends, externalOnly, summary} and the badge shown.`,
       fire: 'Cue.fire: {mode: "go"} (default) | {mode: "time", at: seconds after TAKE} | {mode: "follow", after: seconds after the previous cue} | {mode: "video"} (fired by a media marker whose cueId is this cue). A GO cue may carry hold: planned seconds after the cue before, for the Build timeline and jumps. Set hold to null to restore automatic timing.',
       types: (Object.keys(ACTION_INFO) as MenuType[]).map((t) => {
         const preset = SEND_PRESETS[t];
@@ -641,7 +651,8 @@ export const handlers: Record<AgentCommand, Handler> = {
 
   get_scene(a) {
     const s = sceneOf(a.scene);
-    return { code: brief(s)!.code, ...(summarize(s, 20) as object) };
+    // What each cue changes (wall / sound / sends) and the badge the cue lists show for it.
+    return { code: brief(s)!.code, ...(summarize(s, 20) as object), cueKinds: s.cues.map((c, i) => ({ index: i, id: c.id, name: c.name, ...cueKindBrief(c) })) };
   },
 
   async timeline(a) {

@@ -35,6 +35,8 @@
   --live: #e5483b;
   --preview: #3fbf6f;
   --armed: #f2b544;
+  /* Cues that only send to the sister apps (lights, mics): nothing changes on the wall. */
+  --offwall: #a78bfa;
   --well: #101215;
 }
 
@@ -64,6 +66,7 @@
   --color-live: var(--live);
   --color-preview: var(--preview);
   --color-armed: var(--armed);
+  --color-offwall: var(--offwall);
   --color-well: var(--well);
   --font-key: "Barlow Semi Condensed", "Barlow", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "Barlow", "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;

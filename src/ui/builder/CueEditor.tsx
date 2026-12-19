@@ -35,6 +35,14 @@ import { FireField } from "./FireField";
 import { flowNext } from "@/core/groups";
 import { formatClock } from "@/core/timers";
 import { SpeakerChooser } from "../show/SpeakerPicker";
+import { BADGE_INFO, CueBadgeTile } from "../CueBadge";
+import { CUE_BADGES, cueKind, cueKindLabel } from "@/core/cueKind";
+import type { CueBadge } from "@/core/types";
+
+const BADGE_OPTIONS: { value: CueBadge | "auto"; label: string }[] = [
+  { value: "auto", label: "Badge: auto" },
+  ...CUE_BADGES.map((b) => ({ value: b, label: b === "none" ? "Badge: none" : `Badge: ${BADGE_INFO[b].label}` })),
+];
 
 /**
  * "hog", "stagelight" and "soundApp" are Send actions preset to a Hog 4, StageLight or StageMics
@@ -258,10 +266,13 @@ export function CueEditor({ scene }: { scene: Scene }) {
           No cues yet. Add one to fire video, lights and sound on GO.
         </button>
       )}
-      {scene.cues.map((cue, i) => (
+      {scene.cues.map((cue, i) => {
+        const kind = cueKind(cue);
+        return (
         <div key={cue.id} data-cue-id={cue.id} className={cn("group/cue overflow-hidden rounded-lg border border-border bg-card/50 shadow-sm transition-shadow", focus.cueId === cue.id && focus.action == null && "ring-2 ring-preview/70")}>
           <div className="flex items-center gap-2 px-2.5 pt-2">
             <span className="grid size-6 shrink-0 place-items-center rounded-full bg-accent text-[11.5px] font-semibold tabular">{i + 1}</span>
+            <CueBadgeTile kind={kind} size="sm" />
             <input
               className="h-7 min-w-0 flex-1 rounded-md border border-transparent bg-transparent px-1.5 text-[13px] font-medium hover:border-input focus:border-input"
               defaultValue={cue.name}
@@ -298,6 +309,14 @@ export function CueEditor({ scene }: { scene: Scene }) {
               key={cue.id + cue.notes}
               onBlur={(e) => e.target.value !== cue.notes && upCue(cue.id, (c) => (c.notes = e.target.value))}
             />
+            <span title={`${cueKindLabel(kind)}. The badge in the cue lists comes from the actions; set one here when it reads wrong.`}>
+              <SelectBox
+                className="h-6 w-[118px] text-[11px] text-muted-foreground"
+                value={cue.badge ?? "auto"}
+                options={BADGE_OPTIONS}
+                onChange={(v) => upCue(cue.id, (c) => (v === "auto" ? delete c.badge : (c.badge = v)))}
+              />
+            </span>
           </label>
           <div className="mt-1.5 space-y-px border-t border-border/70 bg-black/10 px-1.5 py-1.5">
             {cue.actions.map((a, j) => (
@@ -314,7 +333,8 @@ export function CueEditor({ scene }: { scene: Scene }) {
             <AddActionMenu onAdd={(t) => upCue(cue.id, (c) => c.actions.push(newAction(t, scene, scenes)))} />
           </div>
         </div>
-      ))}
+        );
+      })}
       {scene.cues.length > 0 && <AfterLastStep scene={scene} />}
     </div>
   );

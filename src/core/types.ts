@@ -748,7 +748,15 @@ export interface Cue {
    * Overrides rehearsal timing. GO still fires only when pressed.
    */
   hold?: number;
+  /**
+   * Big badge in the cue lists, overriding the one read from the actions (core/cueKind.ts): lights / mics / signal
+   * for a cue that only sends to StageLight, StageMics or MIDI / OSC, sound, note, warning; "none" hides it.
+   * Absent = automatic.
+   */
+  badge?: CueBadge;
 }
+
+export type CueBadge = "lights" | "mics" | "signal" | "sound" | "note" | "warning" | "none";
 
 /** A coloured, collapsible run of scenes in the scene list (e.g. the Prologue's places). */
 export interface SceneGroup {
